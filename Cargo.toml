@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/web", "xtask"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+# wasm-bindgen and wasm-bindgen-cli-support must stay on the exact same version.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-cli-support = "=0.2.130"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

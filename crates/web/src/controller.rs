@@ -1,0 +1,1523 @@
+//! Glue between the browser and `engine::session::TestSession`: the real
+//! words textarea, timers, fetching data, and the layout pass that upstream
+//! does in `words-layout.ts` (line jumps) and `caret.ts`.
+
+use std::{cell::RefCell, collections::HashMap};
+
+use engine::{
+    config::{CompositionDisplay, Config, IndicateTypos, Mode, TapeMode},
+    format::Formatting,
+    random::Random,
+    render::{create_letters, create_zen_letters, LetterSettings, RenderedLetter},
+    session::{
+        BeforeInput, Effect, FinishOutcome, InitError, InputElement, InputKind, KeyEvent, RestartOptions,
+        RestartOutcome, TestSession, TimerNext, UiHooks,
+    },
+    words::{data::{LanguageObject, QuoteFile}, test_words::CommitChar},
+};
+use leptos::prelude::*;
+use wasm_bindgen::{prelude::*, JsCast};
+use web_sys::{HtmlElement, HtmlTextAreaElement};
+
+use crate::view_model::*;
+
+// ---------------------------------------------------------------------------
+// browser plumbing
+// ---------------------------------------------------------------------------
+
+fn window() -> web_sys::Window {
+    web_sys::window().expect("window")
+}
+
+fn document() -> web_sys::Document {
+    window().document().expect("document")
+}
+
+pub fn perf_now() -> f64 {
+    window().performance().map(|p| p.now()).unwrap_or(0.0)
+}
+
+fn date_now() -> f64 {
+    js_sys::Date::now()
+}
+
+fn set_timeout(ms: f64, f: impl FnOnce() + 'static) -> i32 {
+    let cb = Closure::once_into_js(f);
+    window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms.max(0.0).round() as i32)
+        .unwrap_or(0)
+}
+
+fn clear_timeout(handle: i32) {
+    window().clear_timeout_with_handle(handle);
+}
+
+/// Resolves after pending renders flush. A zero-delay timeout rather than an
+/// animation frame, which never fires while the tab is hidden.
+async fn next_frame() {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 0);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+fn request_animation_frame(f: impl FnOnce() + 'static) {
+    let cb = Closure::once_into_js(f);
+    let _ = window().request_animation_frame(cb.unchecked_ref());
+}
+
+fn by_id<T: JsCast>(id: &str) -> Option<T> {
+    document().get_element_by_id(id).and_then(|e| e.dyn_into::<T>().ok())
+}
+
+fn local_storage() -> Option<web_sys::Storage> {
+    window().local_storage().ok().flatten()
+}
+
+pub async fn fetch_text(path: &str) -> Result<String, String> {
+    let resp = wasm_bindgen_futures::JsFuture::from(window().fetch_with_str(path)).await.map_err(|e| format!("{e:?}"))?;
+    let resp: web_sys::Response = resp.dyn_into().map_err(|_| "not a response".to_string())?;
+    if !resp.ok() {
+        return Err(format!("{} {}", resp.status(), path));
+    }
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    text.as_string().ok_or_else(|| "body is not text".into())
+}
+
+/// `Math.random()`.
+struct MathRandom;
+impl Random for MathRandom {
+    fn random(&mut self) -> f64 {
+        js_sys::Math::random()
+    }
+}
+
+/// The real `#wordsInput` textarea.
+struct TextArea(HtmlTextAreaElement);
+impl InputElement for TextArea {
+    fn value(&self) -> String {
+        self.0.value()
+    }
+    fn set_value(&mut self, value: String) {
+        self.0.set_value(&value);
+    }
+}
+
+fn textarea() -> Option<TextArea> {
+    by_id::<HtmlTextAreaElement>("wordsInput").map(TextArea)
+}
+
+fn active_word_el() -> Option<HtmlElement> {
+    document().query_selector("#words .word.active").ok().flatten().and_then(|e| e.dyn_into().ok())
+}
+
+fn word_el(index: usize) -> Option<HtmlElement> {
+    document()
+        .query_selector(&format!("#words .word[data-wordindex=\"{index}\"]"))
+        .ok()
+        .flatten()
+        .and_then(|e| e.dyn_into().ok())
+}
+
+/// Layout queries the input handlers make.
+struct WebUi {
+    first_rendered: usize,
+}
+
+impl UiHooks for WebUi {
+    fn would_active_word_overflow(&self, _input: &str, data: &str) -> bool {
+        // `wouldActiveWordOverflow`: render one more letter into the active
+        // word and see whether it moved or wrapped
+        let Some(word) = active_word_el() else { return true };
+        let base_top = word.offset_top();
+        let base_height = word.offset_height();
+        let Ok(probe) = document().create_element("letter") else { return false };
+        probe.set_text_content(Some(data));
+        if word.append_child(&probe).is_err() {
+            return false;
+        }
+        let top = word.offset_top();
+        let height = word.offset_height();
+        let _ = word.remove_child(&probe);
+        top > base_top || height > base_height
+    }
+
+    fn is_word_rendered(&self, index: usize) -> bool {
+        index >= self.first_rendered
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the controller
+// ---------------------------------------------------------------------------
+
+pub struct Controller {
+    pub session: TestSession,
+    /// `TodayTracker` seconds (signed out: this session).
+    today_seconds: f64,
+    /// `getLastEventLog()`.
+    last_event_log: Option<engine::events::types::EventLog>,
+    languages: HashMap<String, LanguageObject>,
+    timer_handle: Option<i32>,
+    /// `wordsRenderState.firstRenderedWordIndex`.
+    first_rendered: usize,
+    current_test_line: u32,
+    laid_out_active: Option<(usize, i32)>,
+    /// Stop-on-letter shows the rejected letter until the next input.
+    visual_override: Option<String>,
+    /// `currentLiveStats`.
+    live: engine::live_stats::CurrentLiveStats,
+    /// Layout emulation (`layout-emulator.ts`) and the loaded layout.
+    layout_emulator: engine::layout_emulator::LayoutEmulator,
+    layout: Option<(String, engine::layout_emulator::LayoutObject)>,
+    /// `pace-caret.ts` state, its pending timeout, and where it is.
+    pace: engine::pace_caret::PaceCaret,
+    pace_timer: Option<i32>,
+    pace_pos: Option<(i64, i64, f64)>,
+    ui: Ui,
+}
+
+thread_local! {
+    static CTRL: RefCell<Option<Controller>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut Controller) -> R) -> Option<R> {
+    CTRL.with(|c| c.borrow_mut().as_mut().map(f))
+}
+
+const CONFIG_KEY: &str = "config";
+const CUSTOM_TEXT_KEY: &str = "customTextSettings";
+
+/// The custom text modal's submit: new settings, custom mode, restart.
+pub fn apply_custom_text(form: engine::custom_text::CustomTextForm) -> bool {
+    let ok = with(|c| match engine::custom_text::submit(&form, &c.session.custom_text) {
+        Ok(r) => {
+            for n in r.notices {
+                c.ui.notify(n);
+            }
+            c.session.custom_text = r.settings;
+            if let (Some(s), Ok(j)) = (local_storage(), serde_json::to_string(&c.session.custom_text)) {
+                let _ = s.set_item(CUSTOM_TEXT_KEY, &j);
+            }
+            if c.session.config.mode != Mode::Custom {
+                c.session.config.set_with_overrides("mode", |cfg| cfg.mode = Mode::Custom);
+                save_config(&c.session.config);
+                c.ui.config.set(c.session.config.clone());
+            }
+            true
+        }
+        Err(msg) => {
+            c.ui.notify(msg);
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ok {
+        restart(RestartOptions::default());
+    }
+    ok
+}
+
+/// CustomTextModal `initState`: the form from the current custom text.
+pub fn custom_text_form() -> engine::custom_text::CustomTextForm {
+    use engine::{custom_text::FormMode, events::types::CustomTextLimitMode, words::data::CustomTextMode};
+    with(|c| {
+        let ct = &c.session.custom_text;
+        let mut mode = match ct.mode {
+            CustomTextMode::Repeat => FormMode::Repeat,
+            CustomTextMode::Random => FormMode::Random,
+            CustomTextMode::Shuffle => FormMode::Shuffle,
+        };
+        if mode == FormMode::Repeat && ct.limit_mode != CustomTextLimitMode::Time && ct.limit_value as usize == ct.text.len() {
+            mode = FormMode::Simple;
+        }
+        let mut form = engine::custom_text::CustomTextForm {
+            mode: Some(mode),
+            pipe_delimiter: ct.pipe_delimiter,
+            ..Default::default()
+        };
+        if mode != FormMode::Simple {
+            let v = ct.limit_value.to_string();
+            match ct.limit_mode {
+                CustomTextLimitMode::Word => form.limit_word = v,
+                CustomTextLimitMode::Time => form.limit_time = v,
+                CustomTextLimitMode::Section => form.limit_section = v,
+            }
+        }
+        // .join(delimiter).replace(/^ +/gm, "")
+        let joined = ct.text.join(if ct.pipe_delimiter { "|" } else { " " });
+        form.text = joined.split('\n').map(|l| l.trim_start_matches(' ')).collect::<Vec<_>>().join("\n");
+        form
+    })
+    .unwrap_or_default()
+}
+
+
+fn load_config() -> Config {
+    local_storage()
+        .and_then(|s| s.get_item(CONFIG_KEY).ok().flatten())
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+fn save_config(config: &Config) {
+    if let (Some(s), Ok(j)) = (local_storage(), serde_json::to_string(config)) {
+        let _ = s.set_item(CONFIG_KEY, &j);
+    }
+}
+
+/// Start the app: build the session and the first test.
+pub fn boot(ui: Ui) {
+    let config = load_config();
+    ui.config.set(config.clone());
+    let mut session = TestSession::new(config, Box::new(MathRandom));
+    session.set_date_offset(date_now() - perf_now());
+    if let Some(ct) = local_storage()
+        .and_then(|s| s.get_item(CUSTOM_TEXT_KEY).ok().flatten())
+        .and_then(|j| serde_json::from_str(&j).ok())
+    {
+        session.custom_text = ct;
+    }
+    CTRL.with(|c| {
+        *c.borrow_mut() = Some(Controller {
+            session,
+            today_seconds: 0.0,
+            last_event_log: None,
+            languages: HashMap::new(),
+            timer_handle: None,
+            first_rendered: 0,
+            current_test_line: 0,
+            laid_out_active: None,
+            visual_override: None,
+            live: Default::default(),
+            layout_emulator: engine::layout_emulator::LayoutEmulator::new(),
+            layout: None,
+            pace: engine::pace_caret::PaceCaret::new(),
+            pace_timer: None,
+            pace_pos: None,
+            ui,
+        })
+    });
+    restart(RestartOptions::default());
+    load_layout();
+    // a direct load of /settings: open it once the first test is ready
+    let initial = window().location().pathname().ok().unwrap_or_default();
+    if initial != "/settings" && initial != "/about" {
+        ROUTE_READY.with(|r| r.set(true));
+    } else {
+        wasm_bindgen_futures::spawn_local(async move {
+            for _ in 0..200 {
+                next_frame().await;
+                if with(|c| !c.ui.words.get_untracked().is_empty()).unwrap_or(false) {
+                    break;
+                }
+            }
+            show_page(if initial == "/about" { Page::About } else { Page::Settings });
+            ROUTE_READY.with(|r| r.set(true));
+        });
+    }
+}
+
+thread_local! {
+    /// Off while boot decides the first page, so its URL is not rewritten.
+    static ROUTE_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The router: `/` for the test (and its result), `/settings`.
+pub fn sync_url(page: Page) {
+    let path = match page {
+        Page::Settings => "/settings",
+        Page::About => "/about",
+        Page::Test | Page::Result => "/",
+    };
+    let title = match page {
+        Page::Settings => "Settings | Monkeytype",
+        Page::About => "About | Monkeytype",
+        Page::Test | Page::Result => "Monkeytype | A minimalistic, customizable typing test",
+    };
+    if let Some(doc) = window().document() {
+        doc.set_title(title);
+    }
+    if !ROUTE_READY.with(|r| r.get()) {
+        return;
+    }
+    let window = window();
+    if window.location().pathname().ok().as_deref() != Some(path)
+        && let Ok(history) = window.history()
+    {
+        let _ = history.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path));
+    }
+}
+
+/// Back/forward between routes.
+pub fn on_popstate() {
+    match window().location().pathname().ok().as_deref() {
+        Some("/settings") => show_settings(),
+        Some("/about") => show_page(Page::About),
+        _ => show_test(),
+    }
+}
+
+fn is_mac() -> bool {
+    window().navigator().user_agent().map(|ua| ua.contains("Mac")).unwrap_or(false)
+}
+
+/// Fetch the emulated layout (`Config.layout`) if it changed.
+pub fn load_layout() {
+    let Some(name) = with(|c| c.session.config.layout.clone()) else { return };
+    if name == "default" {
+        with(|c| c.layout = None);
+        return;
+    }
+    if with(|c| c.layout.as_ref().is_some_and(|(n, _)| *n == name)).unwrap_or(false) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_text(&format!("layouts/{name}.json")).await.ok().and_then(|t| serde_json::from_str(&t).ok()) {
+            Some(layout) => {
+                with(|c| c.layout = Some((name, layout)));
+            }
+            None => {
+                with(|c| c.ui.notify_error(format!("Failed to load layout {name}")));
+            }
+        }
+    });
+}
+
+/// Change the config, persist it, and restart (what the config bar does).
+pub fn set_config(f: impl FnOnce(&mut Config)) {
+    let cfg = with(|c| {
+        f(&mut c.session.config);
+        c.session.config.clone()
+    });
+    if let Some(cfg) = cfg {
+        save_config(&cfg);
+        with(|c| c.ui.config.set(cfg));
+        restart(RestartOptions::default());
+    }
+}
+
+/// A command line setting change: `setConfig(key, value)` with upstream's
+/// overrides, then a restart if the key requires one.
+pub fn apply_setting(key: &str, value: &serde_json::Value) {
+    if key == "layout" {
+        set_timeout(0.0, load_layout);
+    }
+    if key == "playSoundOnClick" {
+        if let Some(id) = value.as_str().and_then(engine::config::PlaySoundOnClick::parse) {
+            crate::sound::preload(id);
+        }
+    }
+    let restart_needed = with(|c| {
+        let r = crate::commandline::apply(&mut c.session.config, key, value);
+        save_config(&c.session.config);
+        c.ui.config.set(c.session.config.clone());
+        r
+    });
+    // upstream only restarts while the test page is mounted (TestUI.isMounted)
+    let on_settings = with(|c| c.ui.page.get_untracked() == Page::Settings).unwrap_or(false);
+    if restart_needed == Some(true) && !on_settings {
+        restart(RestartOptions::default());
+    } else {
+        // appearance changes re-lay out the words
+        set_timeout(0.0, || {
+            with(|c| {
+                c.render_words();
+                c.layout(true);
+            });
+            focus_input();
+        });
+    }
+}
+
+/// Go to the settings page (`leaveTestPage`), or back to the test.
+pub fn show_settings() {
+    show_page(Page::Settings);
+}
+
+/// Leave the test for another page (`leaveTestPage`).
+pub fn show_page(page: Page) {
+    with(|c| {
+        c.stop_timer();
+        c.session.stop(perf_now());
+        c.ui.test_active.set(false);
+        c.ui.live.set(None);
+        c.ui.page.set(page);
+    });
+    if let Some(w) = web_sys::window() {
+        w.scroll_to_with_x_and_y(0.0, 0.0);
+    }
+}
+
+pub fn show_test() {
+    let on_test = with(|c| c.ui.page.get_untracked() == Page::Test).unwrap_or(true);
+    if !on_test {
+        restart(RestartOptions::default());
+    }
+}
+
+/// `toggleFunbox(name)` / clearing all funboxes.
+pub fn toggle_funbox(name: Option<String>) {
+    let changed = with(|c| {
+        let funbox = &mut c.session.config.funbox;
+        match &name {
+            None => funbox.clear(),
+            Some(n) if funbox.contains(n) => funbox.retain(|f| f != n),
+            Some(n) => {
+                if !engine::funbox::validation::check_compatibility(funbox, Some(n)) {
+                    c.ui.notify(format!("{} funbox is not compatible with currently active funboxes", n.replace('_', " ")));
+                    return false;
+                }
+                funbox.push(n.clone());
+            }
+        }
+        save_config(&c.session.config);
+        c.ui.config.set(c.session.config.clone());
+        true
+    })
+    .unwrap_or(false);
+    let on_settings = with(|c| c.ui.page.get_untracked() == Page::Settings).unwrap_or(false);
+    if changed && !on_settings {
+        restart(RestartOptions::default());
+    }
+}
+
+/// The sound volume slider's preview: `playClick()`, or click sound 1 when off.
+pub fn preview_click_sound() {
+    with(|c| {
+        let cfg = &c.session.config;
+        let id = if cfg.play_sound_on_click == engine::config::PlaySoundOnClick::Off {
+            engine::config::PlaySoundOnClick::S1
+        } else {
+            cfg.play_sound_on_click
+        };
+        crate::sound::play_click(id, cfg.sound_volume);
+    });
+}
+
+/// ImportExport.tsx "export": copy the config JSON to the clipboard.
+pub fn export_config() {
+    with(|c| {
+        if let Ok(json) = serde_json::to_string(&c.session.config) {
+            let _ = window().navigator().clipboard().write_text(&json);
+            c.ui.notify("JSON copied to clipboard".into());
+        }
+    });
+}
+
+/// ImportExport.tsx "import": the "import settings" modal.
+pub fn import_config() {
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "import settings".into(),
+        text: None,
+        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: String::new(), number: false }),
+        button_text: "import".into(),
+        live: None,
+        note_html: None,
+        on_submit: std::sync::Arc::new(|text: String| apply_config_json(&text)),
+    });
+}
+
+fn apply_config_json(text: &str) {
+    with(|c| match serde_json::from_str::<engine::config::Config>(text) {
+        Ok(cfg) => {
+            c.session.config = cfg;
+            save_config(&c.session.config);
+            c.ui.config.set(c.session.config.clone());
+            c.ui.notify("Settings imported".into());
+        }
+        Err(e) => c.ui.notify_error(format!("Failed to import settings: {e}")),
+    });
+}
+
+/// "reset settings": back to `getDefaultConfig()`.
+pub fn reset_settings() {
+    with(|c| {
+        c.session.config = engine::config::Config::default();
+        save_config(&c.session.config);
+        c.ui.config.set(c.session.config.clone());
+        c.ui.notify("Settings reset".into());
+    });
+    if let Some(ui) = with(|c| c.ui) {
+        file_store(ui, LOCAL_BACKGROUND_KEY, None);
+    }
+}
+
+/// `restartTest()`.
+pub fn restart(opts: RestartOptions) {
+    let outcome = with(|c| {
+        let ui = WebUi { first_rendered: c.first_rendered };
+        c.stop_timer();
+        c.session.restart_test(opts, perf_now(), &ui)
+    });
+    let Some(RestartOutcome::Proceed { .. }) = outcome else { return };
+    wasm_bindgen_futures::spawn_local(async move {
+        // the words input lives on the test page; show it before init
+        with(|c| c.ui.page.set(Page::Test));
+        next_frame().await;
+        for _attempt in 0..4 {
+            let (language, quotes) = with(|c| (c.session.config.language.clone(), c.session.quotes_language_needed()))
+                .unwrap_or_default();
+            if let Err(e) = ensure_language(&language).await {
+                with(|c| c.ui.notify_error(format!("Failed to load language: {e}")));
+            }
+            if let Some(q) = quotes {
+                if let Ok(text) = fetch_text(&format!("quotes/{q}.json")).await {
+                    if let Ok(file) = serde_json::from_str::<QuoteFile>(&text) {
+                        with(|c| {
+                            let lengths = c.session.config.quote_length.clone();
+                            let mut rng = MathRandom;
+                            c.session.quotes.load(file, Some(&lengths), &mut rng);
+                        });
+                    }
+                }
+            }
+            let result = with(|c| c.init());
+            match result {
+                Some(Ok(())) | None => break,
+                Some(Err(InitError::Failed(_))) => break,
+                Some(Err(_)) => continue,
+            }
+        }
+    });
+}
+
+async fn ensure_language(name: &str) -> Result<(), String> {
+    if with(|c| c.languages.contains_key(name)).unwrap_or(false) {
+        return Ok(());
+    }
+    let text = fetch_text(&format!("languages/{name}.json")).await?;
+    let lang = LanguageObject::from_json(&text).map_err(|e| e.to_string())?;
+    with(|c| c.languages.insert(name.to_string(), lang));
+    Ok(())
+}
+
+impl Controller {
+    /// test-ui.ts: highlight the next key to type on a "next" keymap.
+    fn highlight_next_key(&mut self) {
+        if self.session.config.keymap_mode != engine::config::KeymapMode::Next {
+            return;
+        }
+        let input_len = self.session.current_input().chars().count();
+        let next = self
+            .session
+            .words
+            .current(self.session.active_word_index)
+            .and_then(|w| w.text_with_commit.chars().nth(input_len))
+            .map(String::from);
+        if let Some(k) = next {
+            self.ui.keymap_highlight.set(Some(if k.is_empty() { " ".into() } else { k }));
+        }
+    }
+
+    fn stop_timer(&mut self) {
+        if let Some(h) = self.timer_handle.take() {
+            clear_timeout(h);
+        }
+    }
+
+    fn init(&mut self) -> Result<(), InitError> {
+        let name = self.session.config.language.clone();
+        let Some(mut lang) = self.languages.get(&name).cloned() else {
+            return Err(InitError::WrongLanguage);
+        };
+        if self.ui.preferred_font.get_untracked() != lang.preferred_font {
+            self.ui.preferred_font.set(lang.preferred_font.clone());
+        }
+        let Some(mut el) = textarea() else { return Err(InitError::WrongLanguage) };
+        let r = self.session.init(&mut lang, &mut el);
+        self.ui.words_have_numbers.set(self.session.words_have_numbers);
+        self.pace_reset();
+        if r.is_ok() {
+            let sources = engine::pace_caret::PaceSources::default();
+            let pace_repeat = self.session.is_pace_repeat;
+            let _ = self.pace.init(&self.session.config, pace_repeat, &sources);
+        }
+        // generation may reverse the source list in place (upstream quirk)
+        self.languages.insert(name, lang);
+        self.first_rendered = 0;
+        self.current_test_line = 0;
+        self.laid_out_active = None;
+        self.visual_override = None;
+        self.ui.page.set(Page::Test);
+        self.ui.result.set(None);
+        self.ui.live.set(None);
+        self.ui.config.set(self.session.config.clone());
+        self.sync();
+        self.ui.wrapper_height.set(None);
+        // a timeout, not a frame: frames pause while the tab is hidden
+        set_timeout(0.0, || {
+            with(|c| c.layout(true));
+        });
+        focus_input();
+        r
+    }
+
+    /// Process queued effects and re-render.
+    fn sync(&mut self) {
+        for e in self.session.drain_effects() {
+            match e {
+                Effect::PaceSpace { correct, word, active_word_index } => {
+                    let blind = self.session.config.blind_mode;
+                    self.pace.handle_space(correct, &word, active_word_index, blind);
+                }
+                Effect::TestStarted => {
+                    if self.pace.settings().is_some() {
+                        let step = {
+                            let c = &mut *self;
+                            let ctx = engine::pace_caret::UpdateContext {
+                                words: &c.session.words,
+                                is_test_active: c.session.test_active,
+                                is_test_finished: c.session.test_finished,
+                                blind_mode: c.session.config.blind_mode,
+                                now: perf_now(),
+                            };
+                            c.pace.start(false, &ctx)
+                        };
+                        self.apply_pace_step(step);
+                    }
+                    // onTestStart
+                    self.live = engine::live_stats::CurrentLiveStats {
+                        wpm: Some(0.0),
+                        acc: Some(100.0),
+                        raw: Some(0.0),
+                        burst: Some(0.0),
+                        seconds: Some(0.0),
+                    };
+                    self.stop_timer();
+                    if let Some(start) = self.session.recorder.live_cache().timer_start_ms() {
+                        self.schedule_timer(start + 1000.0 - perf_now());
+                    }
+                    self.ui.test_active.set(true);
+                }
+                Effect::AfterTextInput { visual_input_override, correct, .. } => {
+                    self.visual_override = visual_input_override;
+                    self.highlight_next_key();
+                    // afterAnyTestInput("textInput", correct)
+                    let cfg = &self.session.config;
+                    if correct || cfg.play_sound_on_error == engine::config::PlaySoundOnError::Off || cfg.blind_mode {
+                        crate::sound::play_click(cfg.play_sound_on_click, cfg.sound_volume);
+                    } else {
+                        crate::sound::play_error(cfg.play_sound_on_error, cfg.sound_volume);
+                    }
+                }
+                Effect::AfterWordChange { last_burst, .. } => {
+                    self.visual_override = None;
+                    self.highlight_next_key();
+                    if let Some(b) = last_burst.filter(|b| b.is_finite()) {
+                        self.live.burst = Some(engine::js::math_round(b));
+                    }
+                }
+                Effect::AfterDelete => {
+                    self.visual_override = None;
+                    self.highlight_next_key();
+                    crate::sound::play_click(self.session.config.play_sound_on_click, self.session.config.sound_volume);
+                }
+                Effect::CompositionUpdate => {
+                    crate::sound::play_click(self.session.config.play_sound_on_click, self.session.config.sound_volume);
+                }
+                Effect::TimeWarning => crate::sound::play_time_warning(self.session.config.sound_volume),
+                Effect::HighlightKey(k) => self.ui.keymap_highlight.set(Some(if k.is_empty() { " ".into() } else { k })),
+                Effect::FlashKey { key, correct } => {
+                    // flashKeymapKey
+                    self.ui.keymap_highlight.set(None);
+                    if self.session.config.keymap_mode == engine::config::KeymapMode::React {
+                        let mapped = if key.is_empty() { " ".to_string() } else { key };
+                        self.ui.keymap_flash.update(|f| {
+                            let tick = f.get(&mapped).map(|(t, _)| t + 1).unwrap_or(1);
+                            f.insert(mapped, (tick, correct));
+                        });
+                    }
+                }
+                Effect::LiveStats(s) => {
+                    self.live.wpm = Some(s.wpm);
+                    self.live.acc = Some(s.acc);
+                    self.live.raw = Some(s.raw);
+                    self.live.seconds = Some(s.seconds);
+                }
+                Effect::Notice(m) => self.ui.notify(m),
+                Effect::Error(m) => self.ui.notify_error(m),
+                Effect::FinishStarted => {
+                    self.stop_timer();
+                    self.pace_reset();
+                    // onTestFinish
+                    if self.session.config.play_sound_on_click == engine::config::PlaySoundOnClick::S16 {
+                        crate::sound::play_fart_reverb(self.session.config.sound_volume);
+                    }
+                    self.ui.test_active.set(false);
+                    // upstream fades the test out before calculating the result
+                    set_timeout(125.0, || {
+                        with(|c| {
+                            c.session.finish_complete(date_now());
+                            c.sync();
+                        });
+                    });
+                }
+                Effect::Finished(outcome) => self.show_result(*outcome),
+                Effect::ScheduleAutoInsert { data, .. } => {
+                    set_timeout(0.0, move || {
+                        with(|c| {
+                            if let Some(mut el) = textarea() {
+                                let ui = WebUi { first_rendered: c.first_rendered };
+                                c.session.emulate_insert_text(&data, perf_now(), true, &mut el, &ui);
+                                c.sync();
+                            }
+                        });
+                    });
+                }
+                Effect::DispatchCompositionEnd(data) => {
+                    with_composition_end(data);
+                }
+                Effect::RestartRequested => {
+                    set_timeout(0.0, || restart(RestartOptions::default()));
+                }
+                _ => {}
+            }
+        }
+        // showLiveStats: test active (focus mode)
+        if self.session.test_active {
+            let s = &self.session;
+            let ctx = engine::live_stats::LiveContext {
+                config: &s.config,
+                custom_text: &s.custom_text,
+                active_word_index: s.active_word_index,
+                active_section_index: s.words.get(s.active_word_index).map(|w| w.section_index),
+                words_len: s.words.len(),
+                quote_len: s.generator.current_quote.as_ref().and_then(|q| q.text_split.as_ref()).map(Vec::len),
+                stats: self.live,
+                result_calculating: s.result_calculating,
+                bailed_out: s.bailed_out,
+            };
+            self.ui.live.set(Some(LiveVm {
+                timer: ctx.timer_text(),
+                flash_hidden: ctx.is_timer_flash_hidden(),
+                speed: ctx.speed_text(),
+                acc: ctx.acc_text(),
+                burst: ctx.burst_text(),
+                bar: ctx.bar_target(),
+            }));
+        } else {
+            self.ui.live.set(None);
+            self.live = Default::default();
+        }
+        self.render_words();
+        request_animation_frame(|| {
+            with(|c| c.layout(false));
+        });
+    }
+
+    fn pace_reset(&mut self) {
+        if let Some(h) = self.pace_timer.take() {
+            clear_timeout(h);
+        }
+        self.pace.reset();
+        self.pace_pos = None;
+        self.ui.pace_caret.set(None);
+    }
+
+    /// Move the pace caret and schedule its next step.
+    fn apply_pace_step(&mut self, step: Option<engine::pace_caret::PaceCaretStep>) {
+        let Some(step) = step else { return };
+        if step.hide {
+            self.pace_pos = None;
+            self.ui.pace_caret.set(None);
+        } else {
+            self.pace_pos = Some((step.word_index, step.letter_index, step.duration.max(0.0)));
+            self.position_pace_caret();
+        }
+        if let Some(h) = self.pace_timer.take() {
+            clear_timeout(h);
+        }
+        let generation = step.generation;
+        let next = step.next_expected_step_end;
+        self.pace_timer = Some(set_timeout(step.timeout_ms, move || {
+            with(|c| {
+                c.pace_timer = None;
+                let step = {
+                    let ctx = engine::pace_caret::UpdateContext {
+                                words: &c.session.words,
+                                is_test_active: c.session.test_active,
+                                is_test_finished: c.session.test_finished,
+                                blind_mode: c.session.config.blind_mode,
+                                now: perf_now(),
+                            };
+                    c.pace.on_timeout(generation, next, false, &ctx)
+                };
+                c.apply_pace_step(step);
+            });
+        }));
+    }
+
+    /// Place the pace caret on its word and letter (`Caret.goTo` for the pace caret).
+    fn position_pace_caret(&mut self) {
+        let Some((wi, li, duration)) = self.pace_pos else { return };
+        let Some(word) = (wi >= 0).then(|| word_el(wi as usize)).flatten() else {
+            self.ui.pace_caret.set(None);
+            return;
+        };
+        let letters = word.get_elements_by_tag_name("letter");
+        let wl = word.offset_left() as f64;
+        let wt = word.offset_top() as f64;
+        let font_px = font_size_px();
+        let li = li.max(0) as u32;
+        let (left, top, h) = if li < letters.length() {
+            let l: HtmlElement = letters.item(li).unwrap().unchecked_into();
+            (wl + l.offset_left() as f64, wt + l.offset_top() as f64, l.offset_height() as f64)
+        } else if letters.length() > 0 {
+            let l: HtmlElement = letters.item(letters.length() - 1).unwrap().unchecked_into();
+            (wl + (l.offset_left() + l.offset_width()) as f64, wt + l.offset_top() as f64, l.offset_height() as f64)
+        } else {
+            (wl, wt, font_px)
+        };
+        let caret_h = font_px * 1.2;
+        let width = font_px * 0.1;
+        self.ui.pace_caret.set(Some(CaretPos {
+            left: left - width / 2.0,
+            top: top + (h - caret_h) / 2.0,
+            width: None,
+            duration: duration.round() as u32,
+        }));
+    }
+
+    fn schedule_timer(&mut self, delay: f64) {
+        self.timer_handle = Some(set_timeout(delay, || {
+            with(|c| {
+                c.timer_handle = None;
+                match c.session.on_timer_fire(perf_now()) {
+                    TimerNext::After(d) => c.schedule_timer(d),
+                    TimerNext::Stop => {}
+                }
+                c.sync();
+            });
+        }));
+    }
+
+    fn render_words(&mut self) {
+        let s = &self.session;
+        let cfg = &s.config;
+        let settings = LetterSettings {
+            replace_typos: matches!(cfg.indicate_typos, IndicateTypos::Replace | IndicateTypos::Both),
+            replace_composition: cfg.composition_display == CompositionDisplay::Replace,
+        };
+        let zen = cfg.mode == Mode::Zen;
+        let active = s.active_word_index;
+        let mut out = Vec::new();
+        let count = if zen { active + 1 } else { s.words.len() };
+        for i in self.first_rendered..count {
+            let word = s.words.get(i);
+            let text = word.map(|w| w.text.clone()).unwrap_or_default();
+            let typed = i < active;
+            let (input, composition) = if i == active {
+                let input = self.visual_override.clone().unwrap_or_else(|| s.current_input());
+                let comp = if s.composing && cfg.composition_display != CompositionDisplay::Off {
+                    s.composition_data.clone()
+                } else {
+                    String::new()
+                };
+                (input, comp)
+            } else if typed {
+                let mut input = s.input_for_word(i);
+                // committed input without its separator
+                let commit = word.map(|w| w.commit).unwrap_or(CommitChar::Space);
+                if (commit == CommitChar::Space && input.ends_with(' ')) || zen {
+                    if input.ends_with(' ') {
+                        input.pop();
+                    }
+                }
+                (input, String::new())
+            } else {
+                (String::new(), String::new())
+            };
+            let letters: Vec<RenderedLetter> = if zen {
+                create_zen_letters(&input, &composition)
+            } else {
+                create_letters(&text, &input, &composition, settings)
+            };
+            let error = typed && !zen && input != text;
+            out.push(WordVm { index: i, html: letters_html(&letters), typed, active: i == active, error });
+        }
+        self.ui.words.set(out);
+    }
+
+    /// Line jump, caret and input positioning (`words-layout.ts`, `caret.ts`).
+    fn layout(&mut self, initial: bool) {
+        let Some(word) = active_word_el() else { return };
+        let index = self.session.active_word_index;
+        let top = word.offset_top();
+
+        if initial || self.ui.wrapper_height.get_untracked().is_none() {
+            // three lines of words (zen: two)
+            let style = window().get_computed_style(&word).ok().flatten();
+            let margin = style
+                .map(|s| {
+                    let px = |p: &str| s.get_property_value(p).ok().and_then(|v| v.trim_end_matches("px").parse::<f64>().ok()).unwrap_or(0.0);
+                    px("margin-top") + px("margin-bottom")
+                })
+                .unwrap_or(0.0);
+            let line = word.offset_height() as f64 + margin;
+            let lines = if self.session.config.mode == Mode::Zen { 2.0 } else { 3.0 };
+            self.ui.wrapper_height.set(Some(line * lines));
+        }
+
+        let timed = self.session.config.mode == Mode::Time;
+        if let Some((prev_index, prev_top)) = self.laid_out_active {
+            if prev_index != index && top > prev_top && (timed || !self.session.config.show_all_lines) && self.session.config.tape_mode == TapeMode::Off {
+                // several word changes in one frame can cross more than one
+                // line: jump to the line right above the active word
+                // (`getLineAboveTop`, `crossedLines`)
+                let line_above_top = (self.first_rendered..index)
+                    .rev()
+                    .filter_map(|i| word_el(i).map(|e| e.offset_top()))
+                    .find(|&t| t < top);
+                let crossed = line_above_top.is_some_and(|t| t > prev_top);
+                let jump_top = if crossed { line_above_top.unwrap_or(prev_top) } else { prev_top };
+                if self.current_test_line > 0 || crossed {
+                    // hide every word above the line we jump to
+                    let mut last_above = None;
+                    for i in self.first_rendered..index {
+                        if let Some(el) = word_el(i) {
+                            if el.offset_top() < jump_top {
+                                last_above = Some(i);
+                            }
+                        }
+                    }
+                    if let Some(last) = last_above {
+                        self.first_rendered = last + 1;
+                        self.laid_out_active = None;
+                        self.current_test_line += 1;
+                        self.render_words();
+                        request_animation_frame(|| {
+                            with(|c| c.layout(false));
+                        });
+                        return;
+                    }
+                }
+                self.current_test_line += 1;
+            }
+        }
+        self.laid_out_active = Some((index, top));
+        self.position_caret(&word);
+        self.position_pace_caret();
+    }
+
+    /// `Caret.goTo` / `getTargetPositionAndWidth` from `elements/caret.ts`.
+    fn position_caret(&mut self, word: &HtmlElement) {
+        use engine::config::{CaretStyle, SmoothCaret};
+        let letters = word.get_elements_by_tag_name("letter");
+        let input_len = if self.session.config.mode == Mode::Zen {
+            self.session.current_input().chars().count()
+        } else {
+            self.visual_override.clone().unwrap_or_else(|| self.session.current_input()).chars().count()
+                + self.session.composition_data.chars().count()
+        };
+        let font_px = font_size_px();
+        let wl = word.offset_left() as f64;
+        let wt = word.offset_top() as f64;
+        let style = self.session.config.caret_style;
+        let full_width = matches!(style, CaretStyle::Block | CaretStyle::Outline | CaretStyle::Underline);
+        let caret_h = if style == CaretStyle::Underline { font_px * 0.1 } else { font_px * 1.2 };
+        let caret_w = match style {
+            CaretStyle::Off => 0.0,
+            CaretStyle::Default => font_px * 0.1,
+            CaretStyle::Carrot => font_px * 0.25,
+            CaretStyle::Banana | CaretStyle::Monkey => font_px,
+            _ => font_px * 0.5,
+        };
+
+        // the letter the caret sits on, or the end of the last letter
+        let (mut left, letter_top, letter_h, letter_w) = if (input_len as u32) < letters.length() {
+            let l: HtmlElement = letters.item(input_len as u32).unwrap().unchecked_into();
+            (wl + l.offset_left() as f64, wt + l.offset_top() as f64, l.offset_height() as f64, l.offset_width() as f64)
+        } else if letters.length() > 0 {
+            let l: HtmlElement = letters.item(letters.length() - 1).unwrap().unchecked_into();
+            let w = l.offset_width() as f64;
+            (wl + l.offset_left() as f64 + w, wt + l.offset_top() as f64, l.offset_height() as f64, w)
+        } else {
+            (wl, wt, font_px, font_px * 0.5)
+        };
+        let top = if style == CaretStyle::Underline {
+            letter_top + letter_h
+        } else {
+            letter_top + (letter_h - caret_h) / 2.0
+        };
+        let width = if full_width { Some(letter_w) } else {
+            left -= caret_w / 2.0;
+            None
+        };
+        let duration = match self.session.config.smooth_caret {
+            SmoothCaret::Off => 0,
+            SmoothCaret::Slow => 150,
+            SmoothCaret::Medium => 100,
+            SmoothCaret::Fast => 85,
+        };
+        self.ui.caret.set(Some(CaretPos { left, top, width, duration }));
+        // keep the hidden input on the active word (IME popups appear there)
+        if let Some(ta) = by_id::<HtmlElement>("wordsInput") {
+            let _ = ta.style().set_property("left", &format!("{wl}px"));
+            let _ = ta.style().set_property("top", &format!("{wt}px"));
+        }
+    }
+
+    fn show_result(&mut self, outcome: FinishOutcome) {
+        let fmt = Formatting {
+            typing_speed_unit: self.session.config.typing_speed_unit,
+            always_show_decimal_places: self.session.config.always_show_decimal_places,
+        };
+        let pace_repeat = self.session.is_pace_repeat;
+        self.pace.set_last_test_wpm(outcome.result.wpm, pace_repeat);
+        let mut vm = ResultVm::from_outcome(&outcome, &self.session.config, fmt);
+        // TodayTracker.addSeconds(testDuration - afkDuration) / getString()
+        self.today_seconds += outcome.result.test_duration - outcome.result.afk_duration as f64;
+        vm.time_today = format!(
+            "{} session",
+            engine::live_stats::seconds_to_string(
+                engine::js::math_round(self.today_seconds),
+                true,
+                true,
+                engine::live_stats::Delimiter::Colon,
+                true,
+                false
+            )
+        );
+        let ct = &self.session.custom_text;
+        vm.history = engine::words_history::build_words_history(&outcome.event_log, ct.limit_mode, ct.limit_value, perf_now())
+            .iter()
+            .filter(|w| !w.letters.is_empty())
+            .map(|w| history_word_html(w, fmt))
+            .collect();
+        self.last_event_log = Some(outcome.event_log.clone());
+        self.ui.result.set(Some(vm));
+        self.ui.page.set(Page::Result);
+        self.ui.test_active.set(false);
+    }
+}
+
+fn font_size_px() -> f64 {
+    active_word_el()
+        .and_then(|w| window().get_computed_style(&w).ok().flatten())
+        .and_then(|s| s.get_property_value("font-size").ok())
+        .and_then(|v| v.trim_end_matches("px").parse().ok())
+        .unwrap_or(32.0)
+}
+
+fn letters_html(letters: &[RenderedLetter]) -> String {
+    let mut s = String::new();
+    for l in letters {
+        let class = l.class();
+        let text = match l.text.as_str() {
+            "\t" => "&#8594;".to_string(),
+            "\n" => "&#8629;".to_string(),
+            t => escape(t),
+        };
+        s.push_str(&format!(
+            "<letter class=\"{class}\" data-ui-element=\"letter\" data-ui-state=\"{}\">{text}</letter>",
+            l.status.as_str()
+        ));
+    }
+    s
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub fn focus_input() {
+    if let Some(ta) = by_id::<HtmlElement>("wordsInput") {
+        let _ = ta.focus();
+    }
+}
+
+fn with_composition_end(data: String) {
+    with(|c| {
+        if let Some(mut el) = textarea() {
+            let ui = WebUi { first_rendered: c.first_rendered };
+            c.session.on_composition_end(&data, perf_now(), &mut el, &ui);
+            c.sync();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// DOM event entry points (wired in app.rs)
+// ---------------------------------------------------------------------------
+
+fn key_event(e: &web_sys::KeyboardEvent) -> KeyEvent {
+    KeyEvent {
+        key: e.key(),
+        code: e.code(),
+        shift: e.shift_key(),
+        ctrl: e.ctrl_key(),
+        alt: e.alt_key(),
+        meta: e.meta_key(),
+        repeat: e.repeat(),
+    }
+}
+
+pub fn on_keydown(e: web_sys::KeyboardEvent) {
+    with(|c| {
+        let Some(mut el) = textarea() else { return };
+        let ui = WebUi { first_rendered: c.first_rendered };
+        let k = key_event(&e);
+        crate::sound::set_key(&k.code, k.shift);
+        c.layout_emulator.update_alt_gr_state(&k.code, engine::layout_emulator::KeyEventType::KeyDown, is_mac());
+        // Tab moves focus to the restart button unless the test has tabs
+        if k.key == "Tab" && !c.session.words_have_tab && !k.shift {
+            let _ = c.session.on_keydown(&k, perf_now(), date_now(), &mut el, &ui);
+            if let Some(b) = by_id::<HtmlElement>("restartTestButton") {
+                e.prevent_default();
+                let _ = b.focus();
+            }
+            c.sync();
+            return;
+        }
+        let now = perf_now();
+        if c.session.on_keydown(&k, now, date_now(), &mut el, &ui) {
+            e.prevent_default();
+            c.sync();
+            return;
+        }
+        // layout emulation: type the emulated layout's character instead
+        if let Some((_, layout)) = &c.layout {
+            let ev = engine::layout_emulator::KeyEvent { code: &k.code, key: &k.key, shift_key: k.shift };
+            let caps = e.get_modifier_state("CapsLock");
+            if let Some(ch) = c.layout_emulator.get_char_from_event(&ev, layout, caps) {
+                e.prevent_default();
+                c.session.emulate_insert_text(&ch, now, false, &mut el, &ui);
+            }
+        }
+        c.sync();
+    });
+}
+
+pub fn on_keyup(e: web_sys::KeyboardEvent) {
+    with(|c| {
+        c.layout_emulator.update_alt_gr_state(&e.code(), engine::layout_emulator::KeyEventType::KeyUp, is_mac());
+        if c.session.on_keyup(&key_event(&e), perf_now()) {
+            e.prevent_default();
+        }
+        c.sync();
+    });
+}
+
+pub fn on_before_input(e: web_sys::InputEvent) {
+    with(|c| {
+        let Some(el) = textarea() else { return };
+        let ui = WebUi { first_rendered: c.first_rendered };
+        let ev = match e.input_type().as_str() {
+            "insertText" => match e.data() {
+                Some(d) => BeforeInput::InsertText(d),
+                None => BeforeInput::Unsupported,
+            },
+            "insertLineBreak" => BeforeInput::InsertLineBreak,
+            "deleteWordBackward" => BeforeInput::DeleteWordBackward,
+            "deleteContentBackward" => BeforeInput::DeleteContentBackward,
+            "insertCompositionText" | "insertFromComposition" => BeforeInput::Composition { is_composing: e.is_composing() },
+            _ => BeforeInput::Unsupported,
+        };
+        if c.session.on_before_input(&ev, &el, &ui) {
+            e.prevent_default();
+        }
+    });
+}
+
+pub fn on_input(e: web_sys::InputEvent) {
+    with(|c| {
+        let Some(mut el) = textarea() else { return };
+        let ui = WebUi { first_rendered: c.first_rendered };
+        let kind = match e.input_type().as_str() {
+            "insertText" => match e.data() {
+                Some(d) => InputKind::InsertText(d),
+                None => InputKind::Unsupported,
+            },
+            "insertLineBreak" => InputKind::InsertLineBreak,
+            "deleteWordBackward" => InputKind::Delete(engine::events::types::DeleteInputType::DeleteWordBackward),
+            "deleteContentBackward" => InputKind::Delete(engine::events::types::DeleteInputType::DeleteContentBackward),
+            "insertCompositionText" | "insertFromComposition" => InputKind::Composition(e.data()),
+            _ => InputKind::Unsupported,
+        };
+        if matches!(kind, InputKind::Unsupported) {
+            e.prevent_default();
+            return;
+        }
+        c.session.on_input(kind, perf_now(), &mut el, &ui);
+        c.sync();
+    });
+}
+
+pub fn on_composition_start() {
+    with(|c| {
+        let ui = WebUi { first_rendered: c.first_rendered };
+        c.session.on_composition_start(perf_now(), &ui);
+        c.sync();
+    });
+}
+
+pub fn on_composition_update(data: String) {
+    with(|c| {
+        c.session.on_composition_update(&data, perf_now());
+        c.sync();
+    });
+}
+
+pub fn on_composition_end(data: String) {
+    with_composition_end(data);
+}
+
+/// Keep the caret at the end of the input (`onSelectionChange`/`onFocus`).
+pub fn keep_caret_at_end() {
+    if let Some(ta) = by_id::<HtmlTextAreaElement>("wordsInput") {
+        let len = ta.value().encode_utf16().count() as u32;
+        let _ = ta.set_selection_range(len, len);
+    }
+}
+
+pub fn relayout() {
+    with(|c| {
+        c.ui.wrapper_height.set(None);
+        c.layout(true);
+    });
+}
+
+pub const LOCAL_FONT_KEY: &str = "LocalFontFamilyFile";
+pub const LOCAL_BACKGROUND_KEY: &str = "LocalBackgroundFile";
+
+fn file_signal(ui: Ui, key: &str) -> RwSignal<Option<String>> {
+    if key == LOCAL_FONT_KEY { ui.local_font } else { ui.local_background }
+}
+
+/// `FileStorage.getFile(key)`.
+pub fn file_load(key: &str) -> Option<String> {
+    window().local_storage().ok().flatten()?.get_item(key).ok().flatten()
+}
+
+/// `FileStorage.storeFile` / `deleteFile`.
+pub fn file_store(ui: Ui, key: &str, data_url: Option<String>) {
+    if let Some(storage) = window().local_storage().ok().flatten() {
+        let ok = match &data_url {
+            Some(url) => storage.set_item(key, url).is_ok(),
+            None => storage.remove_item(key).is_ok(),
+        };
+        if !ok {
+            ui.notify_error("Failed to store the file: it is too large".into());
+            return;
+        }
+    }
+    file_signal(ui, key).set(data_url);
+}
+
+/// The file inputs' change handlers (`customFontUploadSolid`,
+/// `customBackgroundUploadSolid`): validate, read as a data URL, store.
+pub fn file_upload(ui: Ui, key: &'static str, input: web_sys::HtmlInputElement) {
+    let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+    let valid = if key == LOCAL_FONT_KEY {
+        let lower = file.name().to_lowercase();
+        ["font/woff", "font/woff2", "font/ttf", "font/otf"].iter().any(|t| file.type_().contains(t))
+            || [".woff", ".woff2", ".ttf", ".otf"].iter().any(|e| lower.ends_with(e))
+    } else {
+        ["image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp"].iter().any(|t| file.type_().contains(t))
+    };
+    if !valid {
+        ui.notify(if key == LOCAL_FONT_KEY {
+            "Unsupported font format, must be woff, woff2, ttf or otf.".into()
+        } else {
+            "Unsupported image format".into()
+        });
+        input.set_value("");
+        return;
+    }
+    let Ok(reader) = web_sys::FileReader::new() else { return };
+    let r2 = reader.clone();
+    let onload = wasm_bindgen::closure::Closure::once_into_js(move || {
+        if let Some(url) = r2.result().ok().and_then(|v| v.as_string()) {
+            file_store(ui, key, Some(url));
+        }
+    });
+    reader.set_onload(Some(onload.unchecked_ref()));
+    let _ = reader.read_as_data_url(&file);
+    input.set_value("");
+}
+
+/// The custom font button: `showSimpleModal` with a font name input.
+pub fn custom_font_prompt(ui: Ui) {
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "Custom font".into(),
+        text: Some("Make sure you have the font installed on your computer before applying".into()),
+        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: "font name".into(), init: String::new(), number: false }),
+        button_text: "apply".into(),
+        live: None,
+        note_html: None,
+        on_submit: std::sync::Arc::new(move |name: String| {
+            // normalizeName: trim, spaces to underscores
+            let name = name.trim().replace(' ', "_");
+            let valid = !name.is_empty()
+                && name.len() <= 50
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-+.".contains(c));
+            if !valid {
+                ui.notify_error("Invalid font name".into());
+                return;
+            }
+            apply_setting("fontFamily", &serde_json::Value::String(name));
+            ui.notify("Font applied".into());
+        }),
+    });
+}
+
+/// `copyToClipboard` in `words-history.ts`.
+fn copy_to_clipboard(ui: Ui, content: &str, message: Option<String>) {
+    let promise = window().navigator().clipboard().write_text(content);
+    wasm_bindgen_futures::spawn_local(async move {
+        match wasm_bindgen_futures::JsFuture::from(promise).await {
+            Ok(_) => ui.notify(message.unwrap_or_else(|| "Copied to clipboard".into())),
+            Err(_) => ui.notify_error("Could not copy to clipboard".into()),
+        }
+    });
+}
+
+/// The words typed so far (`TestWords.words.slice(0, inputHistory.length)`).
+fn typed_target_words(c: &Controller, log: &engine::events::types::EventLog, with_commit: bool) -> Vec<String> {
+    let typed = engine::events::stats::get_input_history(log).len();
+    c.session.words.all().iter().take(typed).map(|w| if with_commit { w.text_with_commit.clone() } else { w.text.clone() }).collect()
+}
+
+/// `copyWordsList`.
+pub fn copy_words_list() {
+    let Some((ui, text)) = with(|c| {
+        let log = c.last_event_log.as_ref()?;
+        let text = if c.session.config.mode == Mode::Zen {
+            engine::events::stats::get_input_history(log).join("")
+        } else {
+            typed_target_words(c, log, true).join("")
+        };
+        Some((c.ui, text))
+    }).flatten() else { return };
+    copy_to_clipboard(ui, &text, None);
+}
+
+/// `copyMissedWordsList`.
+pub fn copy_missed_words_list() {
+    let Some((ui, text)) = with(|c| {
+        let log = c.last_event_log.as_ref()?;
+        let text = if c.session.config.mode == Mode::Zen {
+            engine::events::stats::get_input_history(log).join("")
+        } else {
+            engine::events::stats::get_missed_words(log).into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(" ")
+        };
+        Some((c.ui, text))
+    }).flatten() else { return };
+    copy_to_clipboard(ui, &text, None);
+}
+
+/// `copySlowWordsList` (its threshold modal as a prompt).
+pub fn copy_slow_words_list() {
+    let Some((ui, words, bursts)) = with(|c| {
+        let log = c.last_event_log.as_ref()?;
+        let bursts = engine::events::stats::get_word_burst_history(log, perf_now());
+        let words = if c.session.config.mode == Mode::Zen {
+            engine::events::stats::get_input_history(log)
+        } else {
+            typed_target_words(c, log, false)
+        };
+        Some((c.ui, words, bursts))
+    }).flatten() else { return };
+    let valid: Vec<f64> = bursts.iter().copied().filter(|w| w.is_finite() && *w > 0.0).collect();
+    let avg = if valid.is_empty() { 80.0 } else { engine::js::math_round(valid.iter().sum::<f64>() / valid.len() as f64) };
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "Copy slow words".into(),
+        text: None,
+        input: Some(crate::simple_modal::SimpleInput {
+            label: Some("WPM threshold:".into()),
+            placeholder: "80".into(),
+            init: engine::format::js_number_to_string(avg),
+            number: true,
+        }),
+        button_text: "copy".into(),
+        live: None,
+        note_html: None,
+        on_submit: std::sync::Arc::new(move |input: String| copy_slow_words(ui, &words, &bursts, &input)),
+    });
+}
+
+fn copy_slow_words(ui: Ui, words: &[String], bursts: &[f64], input: &str) {
+    let Ok(threshold) = input.trim().parse::<f64>() else { return };
+    if !(threshold.is_finite() && threshold > 0.0) {
+        return;
+    }
+    let slow: Vec<String> = words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| bursts.get(*i).copied().unwrap_or(f64::INFINITY) < threshold)
+        .map(|(_, w)| w.clone())
+        .collect();
+    if slow.is_empty() {
+        ui.notify(format!("No words typed under {} WPM", engine::format::js_number_to_string(threshold)));
+        return;
+    }
+    let msg = format!("Copied {} slow word{} to clipboard", slow.len(), if slow.len() > 1 { "s" } else { "" });
+    copy_to_clipboard(ui, &slow.join(" "), Some(msg));
+}
+
+const BAIL_OUT_NOTE: &str = "You can start an infinite test by inputting 0. Then, to stop the test, use the Bail Out feature:<br>(<kbd>esc</kbd> or <kbd>ctrl/cmd</kbd> + <kbd>shift</kbd> + <kbd>p</kbd> &gt; Bail Out)";
+
+/// `CustomTestDurationModal.tsx`.
+pub fn show_test_duration_modal() {
+    let Some((ui, time)) = with(|c| (c.ui, c.session.config.time)) else { return };
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "Test Duration".into(),
+        text: None,
+        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: "duration".into(), init: time.to_string(), number: false }),
+        button_text: "apply".into(),
+        live: Some(std::sync::Arc::new(|v: &str| {
+            let d = crate::simple_modal::parse_duration(v);
+            if d < 0.0 {
+                "Negative time? Really?".into()
+            } else if d == 0.0 {
+                "Infinite test".into()
+            } else {
+                crate::simple_modal::format_duration(d)
+            }
+        })),
+        note_html: Some(format!("You can use \u{201c}h\u{201d} for hours and \u{201c}m\u{201d} for minutes, for example \u{201c}1h30m\u{201d}.<br><br>{BAIL_OUT_NOTE}")),
+        on_submit: std::sync::Arc::new(move |v: String| {
+            let val = crate::simple_modal::parse_duration(&v);
+            if !val.is_finite() || val < 0.0 {
+                ui.notify("Custom time must be a positive number or zero".into());
+                return;
+            }
+            apply_setting("time", &serde_json::json!(val as u32));
+            restart(RestartOptions::default());
+            if val >= 1800.0 {
+                ui.notify("Stay safe and take breaks!".into());
+            } else if val == 0.0 {
+                ui.notify("Infinite time! Make sure to use Bail Out from the command line to save your result.".into());
+            }
+        }),
+    });
+}
+
+/// `CustomWordAmountModal.tsx`.
+pub fn show_word_amount_modal() {
+    let Some((ui, words)) = with(|c| (c.ui, c.session.config.words)) else { return };
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "Custom word amount".into(),
+        text: None,
+        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: "word amount".into(), init: words.to_string(), number: true }),
+        button_text: "apply".into(),
+        live: None,
+        note_html: Some(BAIL_OUT_NOTE.into()),
+        on_submit: std::sync::Arc::new(move |v: String| {
+            let Ok(val) = v.trim().parse::<u32>() else {
+                ui.notify("Word amount must be a non-negative number".into());
+                return;
+            };
+            apply_setting("words", &serde_json::json!(val));
+            restart(RestartOptions::default());
+            if val > 2000 {
+                ui.notify("Stay safe and take breaks!".into());
+            } else if val == 0 {
+                ui.notify("Infinite words! Make sure to use Bail Out from the command line to save your result.".into());
+            }
+        }),
+    });
+}

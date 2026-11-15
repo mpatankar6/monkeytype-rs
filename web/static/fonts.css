@@ -1,0 +1,649 @@
+/* generated from upstream constants/fonts.ts */
+@font-face {
+  font-family: Vazirharf;
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Vazirharf-NL-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Roboto Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/RobotoMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/NotoNaskhArabic-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Source Code Pro";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/SourceCodePro-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("webfonts/IBMPlexSans-SemiBold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inconsolata";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Inconsolata-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Fira Code";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/FiraCode-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/JetBrainsMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Roboto";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Roboto-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Montserrat";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Montserrat-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Titillium Web";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/TitilliumWeb-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lexend Deca";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/LexendDeca-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Oxygen";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Oxygen-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Nunito";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("webfonts/Nunito-Bold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Itim";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Itim-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Comfortaa";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Comfortaa-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Coming Soon";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/ComingSoon-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/AtkinsonHyperlegible-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Lato-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lalezar";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Lalezar-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Boon";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Boon-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Open Dyslexic";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/OpenDyslexic-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Ubuntu";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Ubuntu-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Ubuntu Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/UbuntuMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Cascadia Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/CascadiaMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/IBMPlexMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Overpass Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/OverpassMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Hack";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Hack-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "CommitMono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/CommitMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Mononoki";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Mononoki-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Parkinsans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Parkinsans-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Geist-Medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Sarabun";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Sarabun-Bold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Kanit";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Kanit-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/GeistMono-Medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Iosevka";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Iosevka-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Proto";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/0xProto-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Adwaita Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/AdwaitaMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/InterTight-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/SpaceGrotesk-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Noto Sans Lao";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/NotoSansLao-Regular.woff2") format("woff2");
+}
+
+/* fonts.scss: the settings page previews (upstream serves subsets) */
+@font-face {
+  font-family: "Roboto Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/RobotoMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Noto Naskh Arabic Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/NotoNaskhArabic-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Source Code Pro Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/SourceCodePro-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Preview";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("webfonts/IBMPlexSans-SemiBold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inconsolata Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Inconsolata-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Fira Code Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/FiraCode-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/JetBrainsMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Roboto Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Roboto-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Montserrat Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Montserrat-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Titillium Web Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/TitilliumWeb-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lexend Deca Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/LexendDeca-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Oxygen Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Oxygen-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Nunito Preview";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("webfonts/Nunito-Bold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Itim Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Itim-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Comfortaa Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Comfortaa-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Coming Soon Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/ComingSoon-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/AtkinsonHyperlegible-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lato Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Lato-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Lalezar Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Lalezar-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Boon Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Boon-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Open Dyslexic Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/OpenDyslexic-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Ubuntu Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Ubuntu-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Ubuntu Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/UbuntuMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Cascadia Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/CascadiaMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/IBMPlexMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Overpass Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/OverpassMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Hack Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Hack-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "CommitMono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/CommitMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Mononoki Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Mononoki-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Parkinsans Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Parkinsans-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Geist-Medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Sarabun Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Sarabun-Bold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Kanit Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Kanit-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/GeistMono-Medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Iosevka Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/Iosevka-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Proto Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/0xProto-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Adwaita Mono Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/AdwaitaMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter Tight Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/InterTight-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Space Grotesk Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/SpaceGrotesk-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Noto Sans Lao Preview";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("webfonts/NotoSansLao-Regular.woff2") format("woff2");
+}

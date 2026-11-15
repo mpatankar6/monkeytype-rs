@@ -1,0 +1,217 @@
+[
+{
+"name": "Roboto_Mono",
+"display": "Roboto Mono",
+"system": false
+},
+{
+"name": "Noto_Naskh_Arabic",
+"display": "Noto Naskh Arabic",
+"system": false
+},
+{
+"name": "Source_Code_Pro",
+"display": "Source Code Pro",
+"system": false
+},
+{
+"name": "IBM_Plex_Sans",
+"display": "IBM Plex Sans",
+"system": false
+},
+{
+"name": "Inconsolata",
+"display": "Inconsolata",
+"system": false
+},
+{
+"name": "Fira_Code",
+"display": "Fira Code",
+"system": false
+},
+{
+"name": "JetBrains_Mono",
+"display": "JetBrains Mono",
+"system": false
+},
+{
+"name": "Roboto",
+"display": "Roboto",
+"system": false
+},
+{
+"name": "Montserrat",
+"display": "Montserrat",
+"system": false
+},
+{
+"name": "Titillium_Web",
+"display": "Titillium Web",
+"system": false
+},
+{
+"name": "Lexend_Deca",
+"display": "Lexend Deca",
+"system": false
+},
+{
+"name": "Comic_Sans_MS",
+"display": "Helvetica",
+"system": true
+},
+{
+"name": "Oxygen",
+"display": "Oxygen",
+"system": false
+},
+{
+"name": "Nunito",
+"display": "Nunito",
+"system": false
+},
+{
+"name": "Itim",
+"display": "Itim",
+"system": false
+},
+{
+"name": "Courier",
+"display": "Courier",
+"system": true
+},
+{
+"name": "Comfortaa",
+"display": "Comfortaa",
+"system": false
+},
+{
+"name": "Coming_Soon",
+"display": "Coming Soon",
+"system": false
+},
+{
+"name": "Atkinson_Hyperlegible",
+"display": "Atkinson Hyperlegible",
+"system": false
+},
+{
+"name": "Lato",
+"display": "Lato",
+"system": false
+},
+{
+"name": "Lalezar",
+"display": "Lalezar",
+"system": false
+},
+{
+"name": "Boon",
+"display": "Boon (\u0e44\u0e17\u0e22)",
+"system": false
+},
+{
+"name": "Open_Dyslexic",
+"display": "Open Dyslexic",
+"system": false
+},
+{
+"name": "Ubuntu",
+"display": "Ubuntu",
+"system": false
+},
+{
+"name": "Ubuntu_Mono",
+"display": "Ubuntu Mono",
+"system": false
+},
+{
+"name": "Georgia",
+"display": "Georgia",
+"system": true
+},
+{
+"name": "Cascadia_Mono",
+"display": "Cascadia Mono",
+"system": false
+},
+{
+"name": "IBM_Plex_Mono",
+"display": "IBM Plex Mono",
+"system": false
+},
+{
+"name": "Overpass_Mono",
+"display": "Overpass Mono",
+"system": false
+},
+{
+"name": "Hack",
+"display": "Hack",
+"system": false
+},
+{
+"name": "CommitMono",
+"display": "CommitMono",
+"system": false
+},
+{
+"name": "Mononoki",
+"display": "Mononoki",
+"system": false
+},
+{
+"name": "Parkinsans",
+"display": "Parkinsans",
+"system": false
+},
+{
+"name": "Geist",
+"display": "Geist",
+"system": false
+},
+{
+"name": "Sarabun",
+"display": "Sarabun",
+"system": false
+},
+{
+"name": "Kanit",
+"display": "Kanit",
+"system": false
+},
+{
+"name": "Geist_Mono",
+"display": "Geist Mono",
+"system": false
+},
+{
+"name": "Iosevka",
+"display": "Iosevka",
+"system": false
+},
+{
+"name": "Proto",
+"display": "0xProto",
+"system": false
+},
+{
+"name": "Adwaita_Mono",
+"display": "Adwaita Mono",
+"system": false
+},
+{
+"name": "Inter_Tight",
+"display": "Inter Tight",
+"system": false
+},
+{
+"name": "Space_Grotesk",
+"display": "Space Grotesk",
+"system": false
+},
+{
+"name": "Noto_Sans_Lao",
+"display": "Noto Sans Lao (\u0ea5\u0eb2\u0ea7)",
+"system": false
+}
+]

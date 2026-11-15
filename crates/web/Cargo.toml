@@ -1,0 +1,19 @@
+[package]
+name = "web"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine = { path = "../engine" }
+leptos = { version = "0.9.0-rc1", features = ["csr"] }
+wasm-bindgen.workspace = true
+console_error_panic_hook = "0.1"
+js-sys = "0.3.107"
+wasm-bindgen-futures = "0.4.80"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+web-sys = { version = "0.3.107", features = ["Window", "Document", "Element", "HtmlElement", "HtmlTextAreaElement", "HtmlDivElement", "KeyboardEvent", "InputEvent", "CompositionEvent", "FocusEvent", "MouseEvent", "Event", "EventTarget", "Performance", "DomRect", "CssStyleDeclaration", "Response", "Request", "RequestInit", "Headers", "Node", "NodeList", "DomTokenList", "Location", "Storage", "console", "AudioContext", "BaseAudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioScheduledSourceNode", "GainNode", "AudioParam", "OscillatorNode", "OscillatorType", "AudioDestinationNode", "AudioNode", "Navigator", "Clipboard", "HtmlInputElement", "FileList", "File", "Blob", "FileReader", "History", "PopStateEvent", "ScrollToOptions", "ScrollBehavior", "SubmitEvent"] }
+serde = { version = "1.0.229", features = ["derive"] }

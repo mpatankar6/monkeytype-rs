@@ -1,0 +1,1055 @@
+{
+ "punctuation": {
+  "display": null,
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": null,
+  "fa": "fa-at"
+ },
+ "numbers": {
+  "display": null,
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": null,
+  "fa": "fa-hashtag"
+ },
+ "words": {
+  "display": "word count",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": "[10, 25, 50, 100]",
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "fa": "fa-font"
+ },
+ "time": {
+  "display": "time",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": "[15, 30, 60, 120]",
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "fa": "fa-clock"
+ },
+ "mode": {
+  "display": null,
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": null,
+  "fa": "fa-bars",
+  "optionFa": {
+   "time": "fa-clock",
+   "words": "fa-font",
+   "quote": "fa-quote-left",
+   "zen": "fa-mountain",
+   "custom": "fa-wrench"
+  }
+ },
+ "quoteLength": {
+  "display": "quote length",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": "[[0, 1, 2, 3], [0], [1], [2], [3], [-3]]",
+  "fa": "fa-quote-right"
+ },
+ "language": {
+  "display": "language",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "test",
+  "cmdOptions": null,
+  "description": "Change in which language you want to type.",
+  "fa": "fa-language"
+ },
+ "burstHeatmap": {
+  "display": "word burst heatmap",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "test",
+  "cmdOptions": null,
+  "fa": "fa-fire"
+ },
+ "difficulty": {
+  "display": null,
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "Normal is the classic typing test experience. Expert fails the test if you submit (press space) an incorrect word. Master fails if you press a single incorrect key (meaning you have to achieve 100% accuracy).",
+  "fa": "fa-star"
+ },
+ "quickRestart": {
+  "display": "quick restart",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "fa": "fa-redo-alt",
+  "description": "Press tab, esc or enter to quickly restart the test, or to quickly jump to the test page. These options disable tab navigation on most parts of the website. Using the \"esc\" option will move opening the commandline to the tab key."
+ },
+ "repeatQuotes": {
+  "display": "repeat quotes",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "This setting changes the restarting behavior when typing in quote mode. Changing it to 'typing' will repeat the quote if you restart while typing.",
+  "fa": "fa-sync-alt"
+ },
+ "resultSaving": {
+  "display": "result saving",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "fa": "fa-save",
+  "description": "Set this setting to \"off\" in case you want to practice without saving new results to your account and affecting your statistics."
+ },
+ "blindMode": {
+  "display": "blind mode",
+  "options": {
+   "true": " "
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "No errors or incorrect words are highlighted. Helps you to focus on raw speed. If enabled, quick end is recommended.",
+  "fa": "fa-eye-slash"
+ },
+ "alwaysShowWordsHistory": {
+  "display": "always show words history",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "This option will automatically show the words history at the end of the test. Can cause slight lag with a lot of words.",
+  "fa": "fa-align-left"
+ },
+ "singleListCommandLine": {
+  "display": "single list command line",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "When enabled, it will show the command line with all commands in a single list instead of submenu arrangements. Selecting 'manual' will expose all commands only after typing >.",
+  "fa": "fa-list"
+ },
+ "minWpm": {
+  "display": "min speed",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": "[\"off\"]",
+  "input": {
+   "secondKey": "minWpmCustomSpeed",
+   "display": null,
+   "convert": null
+  },
+  "description": "Automatically fails a test if your speed falls below a threshold.",
+  "fa": "fa-bomb"
+ },
+ "minWpmCustomSpeed": {
+  "display": "min speed custom",
+  "options": {},
+  "commandline": false,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "fa": "fa-bomb"
+ },
+ "minAcc": {
+  "display": "min accuracy",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": "[\"off\"]",
+  "input": {
+   "secondKey": "minAccCustom",
+   "display": null,
+   "convert": null
+  },
+  "description": "Automatically fails a test if your accuracy falls below a threshold.",
+  "fa": "fa-bomb"
+ },
+ "minAccCustom": {
+  "display": "min accuracy custom",
+  "options": {},
+  "commandline": false,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "fa": "fa-bomb"
+ },
+ "minBurst": {
+  "display": "min word burst",
+  "options": {},
+  "commandline": false,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "Automatically fails a test if your raw for a single word falls below this threshold. Selecting 'flex' allows for this threshold to automatically decrease for longer words.",
+  "fa": "fa-bomb"
+ },
+ "minBurstCustomSpeed": {
+  "display": "min word burst custom speed",
+  "options": {},
+  "commandline": false,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "fa": "fa-bomb"
+ },
+ "britishEnglish": {
+  "display": "british english",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "When enabled, the website will use the British spelling instead of American. Note that this might not replace all words correctly. If you find any issues, please let us know.",
+  "fa": "fa-language"
+ },
+ "funbox": {
+  "display": null,
+  "options": {},
+  "commandline": false,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "description": "These are special modes that change the website in some special way (by altering the word generation, behavior of the website or the looks). Give each one of them a try!",
+  "fa": "fa-gamepad"
+ },
+ "customLayoutfluid": {
+  "display": "custom layoutfluid",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "behavior",
+  "cmdOptions": null,
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": null
+  },
+  "description": "Select which layouts you want the layoutfluid funbox to cycle through.",
+  "fa": "fa-tint"
+ },
+ "customPolyglot": {
+  "display": "polyglot languages",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "behavior",
+  "cmdOptions": null,
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": null
+  },
+  "description": "Select which languages you want the polyglot funbox to use.",
+  "fa": "fa-language"
+ },
+ "freedomMode": {
+  "display": "freedom mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Allows you to delete any word, even if it was typed correctly.",
+  "fa": "fa-feather-alt"
+ },
+ "strictSpace": {
+  "display": "strict space",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Pressing space at the beginning of a word will insert a space character when this mode is enabled.",
+  "fa": "fa-minus"
+ },
+ "oppositeShiftMode": {
+  "display": "opposite shift mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "fa": "fa-exchange-alt",
+  "description": "This mode will force you to use opposite shift keys for shifting. Using an incorrect one will count as an error. This feature ignores keys in locations B, Y, and ^ because many people use the other hand for those keys. If you're using external software to emulate your layout (including QMK), you should use the \"keymap\" mode - the standard \"on\" will not work. This will enforce opposite shift based on the \"keymap layout\" setting."
+ },
+ "stopOnError": {
+  "display": "stop on error",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Letter mode will stop input when pressing any incorrect letters. Word mode will not allow you to continue to the next word until you correct all mistakes.",
+  "fa": "fa-hand-paper"
+ },
+ "deleteOnError": {
+  "display": "delete on error",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Letter mode will automatically delete the incorrect character and the one before it. Word mode will delete the entire current word. The hard variants will additionally jump back to the previous word if you make a mistake on the first character.",
+  "fa": "fa-eraser"
+ },
+ "confidenceMode": {
+  "display": "confidence mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "When enabled, you will not be able to go back to previous words to fix mistakes. When turned up to the max, you won't be able to backspace at all.",
+  "fa": "fa-backspace"
+ },
+ "quickEnd": {
+  "display": "quick end",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "This only applies to the words mode - when enabled, the test will end as soon as the last word has been typed, even if it's incorrect. When disabled, you need to manually confirm the last incorrect entry with a space.",
+  "fa": "fa-step-forward"
+ },
+ "indicateTypos": {
+  "display": "indicate typos",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "fa": "fa-exclamation",
+  "description": "Shows typos that you've made. \"Below\" shows what you typed below the letters, \"replace\" will replace the letters with the ones you typed and \"both\" will do the same as replace and below, but it will show the correct letters below your mistakes."
+ },
+ "compositionDisplay": {
+  "display": "composition display",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "fa": "fa-language",
+  "description": "Change how composition is displayed. \"off\" will just underline the letter if composition is active. \"below\" will show the composed character below the test. \"replace\" will replace the letter in the test with the composed character."
+ },
+ "hideExtraLetters": {
+  "display": "hide extra letters",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Hides extra letters. This will completely avoid words jumping lines (due to changing width), but might feel a bit confusing when you press a key and nothing happens.",
+  "fa": "fa-eye-slash"
+ },
+ "lazyMode": {
+  "display": "lazy mode",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Replaces accents / diacritics / special characters with their normal letter equivalents.",
+  "fa": "fa-couch"
+ },
+ "layout": {
+  "display": "layout",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "With this setting you can emulate other layouts. This setting is best kept off, as it can break things like dead keys and alt layers.",
+  "fa": "fa-keyboard"
+ },
+ "codeUnindentOnBackspace": {
+  "display": "code unindent on backspace",
+  "options": {},
+  "commandline": true,
+  "restart": true,
+  "group": "input",
+  "cmdOptions": null,
+  "description": "Automatically go back to the previous line when deleting line leading tab characters. Only works in code languages.",
+  "fa": "fa-code"
+ },
+ "soundVolume": {
+  "display": "sound volume",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "sound",
+  "cmdOptions": "[0.1, 0.5, 1]",
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "description": "Change the volume of the sound effects.",
+  "fa": "fa-volume-down"
+ },
+ "playSoundOnClick": {
+  "display": "play sound on click",
+  "options": {
+   "1": "click",
+   "2": "beep",
+   "3": "pop",
+   "4": "nk creams",
+   "5": "typewriter",
+   "6": "osu",
+   "7": "hitmarker",
+   "8": "sine",
+   "9": "sawtooth",
+   "10": "square",
+   "11": "triangle",
+   "12": "pentatonic",
+   "13": "wholetone",
+   "14": "fist fight",
+   "15": "rubber keys",
+   "16": "fart",
+   "17": "akko lavenders",
+   "18": "cherrymx black abs",
+   "19": "cherrymx black pbt",
+   "20": "cherrymx blue abs",
+   "21": "cherrymx blue pbt",
+   "22": "cherrymx brown pbt",
+   "23": "kalih box white",
+   "24": "razer green",
+   "25": "tealios v2",
+   "26": "trust gxt"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "sound",
+  "cmdOptions": null,
+  "description": "Plays a short sound when you press a key.",
+  "fa": "fa-volume-up"
+ },
+ "playSoundOnError": {
+  "display": "play sound on error",
+  "options": {
+   "1": "damage",
+   "2": "triangle",
+   "3": "square",
+   "4": "missed punch"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "sound",
+  "cmdOptions": null,
+  "description": "Plays a short sound if you press an incorrect key or press space too early.",
+  "fa": "fa-volume-mute"
+ },
+ "playTimeWarning": {
+  "display": "play time warning",
+  "options": {
+   "1": "1 second",
+   "3": "3 seconds",
+   "5": "5 seconds",
+   "10": "10 seconds"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "sound",
+  "cmdOptions": null,
+  "description": "Play a short warning sound if you are close to the end of a timed test.",
+  "fa": "fa-exclamation-triangle"
+ },
+ "smoothCaret": {
+  "display": "smooth caret",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "caret",
+  "cmdOptions": null,
+  "description": "The caret will move smoothly between letters and words.",
+  "fa": "fa-i-cursor"
+ },
+ "caretStyle": {
+  "display": "caret style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "caret",
+  "cmdOptions": null,
+  "description": "Change the style of the caret during the test.",
+  "fa": "fa-i-cursor",
+  "hiddenOptions": [
+   "banana",
+   "carrot",
+   "monkey"
+  ]
+ },
+ "paceCaret": {
+  "display": "pace caret",
+  "options": {
+   "tagPb": "tag pb"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "caret",
+  "cmdOptions": "[\"off\", \"pb\", \"tagPb\", \"last\", \"average\", \"daily\"]",
+  "input": {
+   "secondKey": "paceCaretCustomSpeed",
+   "display": null,
+   "convert": null
+  },
+  "description": "Displays a second caret that moves at constant speed. The 'average' option averages the speed of last 10 results. The 'tag pb' option takes the highest PB of any active tag. The 'daily' option takes the highest speed of the last 24 hours.",
+  "fa": "fa-i-cursor"
+ },
+ "paceCaretCustomSpeed": {
+  "display": "pace caret custom speed",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "caret",
+  "cmdOptions": null,
+  "fa": "fa-i-cursor"
+ },
+ "paceCaretStyle": {
+  "display": "pace caret style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "caret",
+  "cmdOptions": null,
+  "description": "Change the style of the pace caret during the test.",
+  "fa": "fa-i-cursor",
+  "hiddenOptions": [
+   "banana",
+   "carrot",
+   "monkey"
+  ]
+ },
+ "repeatedPace": {
+  "display": "repeated pace",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "caret",
+  "cmdOptions": null,
+  "description": "When repeating a test, a pace caret will automatically be enabled for one test with the speed of your previous test. It does not override the pace caret if it's already enabled.",
+  "fa": "fa-i-cursor"
+ },
+ "timerStyle": {
+  "display": "live progress style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "fa": "fa-chart-pie",
+  "description": "Change the style of the timer/word count during a test. \"Flash\" styles will briefly show the timer in timed modes every 15 seconds."
+ },
+ "liveSpeedStyle": {
+  "display": "live speed style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change the style of the live speed displayed during the test.",
+  "fa": "fa-tachometer-alt"
+ },
+ "liveAccStyle": {
+  "display": "live accuracy style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change the style of the live accuracy displayed during the test.",
+  "fa": "fa-tachometer-alt"
+ },
+ "liveBurstStyle": {
+  "display": "live word burst style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change the style of the live burst speed displayed during the test.",
+  "fa": "fa-tachometer-alt"
+ },
+ "timerColor": {
+  "display": "live progress color",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change the color of the progress, live speed, accuracy and burst text.",
+  "fa": "fa-chart-pie"
+ },
+ "timerOpacity": {
+  "display": "live progress opacity",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change the opacity of the progress, live speed, burst and accuracy text.",
+  "fa": "fa-chart-pie"
+ },
+ "highlightMode": {
+  "display": "highlight mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change what is highlighted during the test.",
+  "fa": "fa-highlighter"
+ },
+ "typedEffect": {
+  "display": "typed effect",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change how typed words are shown.",
+  "fa": "fa-eye"
+ },
+ "tapeMode": {
+  "display": "tape mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Only shows one line which scrolls horizontally. Setting this to 'word' will make it scroll after every word and 'letter' will scroll after every keypress. Works best with smooth line scroll enabled and a monospace font.",
+  "fa": "fa-tape"
+ },
+ "tapeMargin": {
+  "display": "tape margin",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "description": "When in tape mode, set the carets position from the left edge of the typing test as a percentage (for example, 50% centers it).",
+  "fa": "fa-tape"
+ },
+ "smoothLineScroll": {
+  "display": "smooth line scroll",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "When enabled, the line transition will be animated.",
+  "fa": "fa-align-left"
+ },
+ "showAllLines": {
+  "display": "show all lines",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "When enabled, the website will show all lines for word, custom and quote mode tests - otherwise the lines will be limited to 3, and will automatically scroll. Using this could cause the timer text and live speed to not be visible.",
+  "fa": "fa-align-left"
+ },
+ "alwaysShowDecimalPlaces": {
+  "display": "always show decimal places",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Always shows decimal places for values on the result page, without the need to hover over the stats.",
+  "fa": "fa-ellipsis-h"
+ },
+ "typingSpeedUnit": {
+  "display": "typing speed unit",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Display typing speed in the specified unit.",
+  "fa": "fa-tachometer-alt"
+ },
+ "startGraphsAtZero": {
+  "display": "start graphs at zero",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Force graph axis to always start at zero, no matter what the data is. Turning this off may exaggerate the value changes.",
+  "fa": "fa-chart-line"
+ },
+ "maxLineWidth": {
+  "display": "max line width",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "description": "Change the maximum width of the typing test, measured in characters. Setting this to 0 will align the words to the edges of the content area.",
+  "fa": "fa-text-width"
+ },
+ "fontSize": {
+  "display": "font size",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "description": "Change the font size of the test words.",
+  "fa": "fa-font"
+ },
+ "fontFamily": {
+  "display": "font family",
+  "options": {
+   "Comic_Sans_MS": "Helvetica"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Change the font family used by the website. Using a local font will override your choice. ",
+  "fa": "fa-font"
+ },
+ "keymapMode": {
+  "display": "keymap mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Displays your current layout while taking a test. React shows what you pressed and Next shows what you need to press next.",
+  "fa": "fa-keyboard"
+ },
+ "keymapLayout": {
+  "display": "keymap layout",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "description": "Controls which layout is displayed on the keymap.",
+  "fa": "fa-keyboard"
+ },
+ "keymapStyle": {
+  "display": "keymap style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "fa": "fa-keyboard"
+ },
+ "keymapLegendStyle": {
+  "display": "keymap legend style",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "fa": "fa-keyboard"
+ },
+ "keymapKeys": {
+  "display": "keymap keys",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "fa": "fa-keyboard"
+ },
+ "keymapSize": {
+  "display": "keymap size",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "appearance",
+  "cmdOptions": null,
+  "input": {
+   "secondKey": null,
+   "display": null,
+   "convert": "Number"
+  },
+  "description": "Change the size of the keymap.",
+  "fa": "fa-keyboard"
+ },
+ "flipTestColors": {
+  "display": "flip test colors",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "By default, typed text is brighter than the future text. When enabled, the colors will be flipped and the future text will be brighter than the already typed text.",
+  "fa": "fa-adjust"
+ },
+ "colorfulMode": {
+  "display": "colorful mode",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "When enabled, the test words will use the main color, instead of the text color, making the website more colorful.",
+  "fa": "fa-fill-drip"
+ },
+ "customBackground": {
+  "display": "custom background",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "Set an image url or local image to be a custom background image. Local image always take priority over the image url. Cover fits the image to cover the screen. Contain fits the image to be fully visible. Max fits the image corner to corner.",
+  "fa": "fa-link"
+ },
+ "customBackgroundSize": {
+  "display": "custom background size",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "Set an image url or local image to be a custom background image. Cover fits the image to cover the screen. Contain fits the image to be fully visible. Max fits the image corner to corner.",
+  "fa": "fa-image"
+ },
+ "customBackgroundFilter": {
+  "display": "custom background filter",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "Apply various effects to the custom background.",
+  "fa": "fa-image"
+ },
+ "autoSwitchTheme": {
+  "display": "auto switch theme",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "Enabling this will automatically switch the theme between light and dark depending on the system theme.",
+  "fa": "fa-palette"
+ },
+ "themeLight": {
+  "display": "theme light",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "fa": "fa-palette"
+ },
+ "themeDark": {
+  "display": "theme dark",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "fa": "fa-palette"
+ },
+ "randomTheme": {
+  "display": "random theme",
+  "options": {
+   "fav": "favorite"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "After completing a test, the theme will be set to a random one. The random themes are not saved to your config. If set to 'favorite' only favorite themes will be randomized. If set to 'light' or 'dark', only presets with light or dark background colors will be randomized, respectively. If set to 'auto' dark or light themes are used, depending on your system theme. If set to 'custom', custom themes will be randomized.",
+  "fa": "fa-palette"
+ },
+ "favThemes": {
+  "display": "favorite themes",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "fa": "fa-palette"
+ },
+ "theme": {
+  "display": null,
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "description": "Completely change the look and feel of the website by picking one of the presets, or by creating your own completely custom theme.",
+  "fa": "fa-palette"
+ },
+ "customTheme": {
+  "display": "custom theme",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "fa": "fa-palette"
+ },
+ "customThemeColors": {
+  "display": "custom theme colors",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "theme",
+  "cmdOptions": null,
+  "fa": "fa-palette"
+ },
+ "showKeyTips": {
+  "display": "show key tips",
+  "options": {
+   "true": "show",
+   "false": "hide"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "hideElements",
+  "cmdOptions": null,
+  "description": "Shows the keybind tips at the bottom of the page.",
+  "fa": "fa-question"
+ },
+ "showOutOfFocusWarning": {
+  "display": "show out of focus warning",
+  "options": {
+   "true": "show",
+   "false": "hide"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "hideElements",
+  "cmdOptions": null,
+  "description": "Shows an out of focus reminder after 1 second of being 'out of focus' (not being able to type).",
+  "fa": "fa-exclamation"
+ },
+ "capsLockWarning": {
+  "display": "caps lock warning",
+  "options": {
+   "true": "show",
+   "false": "hide"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "hideElements",
+  "cmdOptions": null,
+  "description": "Displays a warning when caps lock is on.",
+  "fa": "fa-exclamation-triangle"
+ },
+ "showAverage": {
+  "display": "show average",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "hideElements",
+  "cmdOptions": null,
+  "description": "Displays your average speed and/or accuracy over the last 10 tests.",
+  "fa": "fa-chart-bar"
+ },
+ "showPb": {
+  "display": "show personal best",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "hideElements",
+  "cmdOptions": null,
+  "fa": "fa-crown"
+ },
+ "accountChart": {
+  "display": "account chart",
+  "options": {},
+  "commandline": false,
+  "restart": false,
+  "group": "hidden",
+  "cmdOptions": null,
+  "fa": "fa-chart-line"
+ },
+ "monkey": {
+  "display": "monkey",
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "hidden",
+  "cmdOptions": null,
+  "fa": "fa-egg"
+ },
+ "monkeyPowerLevel": {
+  "display": "monkey power level",
+  "options": {
+   "1": "mellow",
+   "2": "high",
+   "3": "ultra",
+   "4": "over 9000"
+  },
+  "commandline": true,
+  "restart": false,
+  "group": "hidden",
+  "cmdOptions": null,
+  "fa": "fa-egg"
+ },
+ "ads": {
+  "display": null,
+  "options": {},
+  "commandline": true,
+  "restart": false,
+  "group": "ads",
+  "cmdOptions": null,
+  "fa": "fa-ad",
+  "description": "You can disable or enable ads at any time. \"Result\" will show one ad on the result page, \"on\" will add floating vertical banners, and \"sellout\" will add multiple ads on every page."
+ }
+}

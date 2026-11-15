@@ -1,0 +1,1545 @@
+#![allow(unused_parens)] // the view! macro needs parentheses around complex attribute values
+//! The page: header, test config bar, the test, the result, footer.
+
+use engine::config::{Config, Mode};
+use leptos::{ev, prelude::*};
+use serde::Deserialize;
+use std::collections::HashMap;
+use wasm_bindgen::JsCast;
+
+use crate::{
+    controller::{self, focus_input},
+    view_model::*,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThemeColors {
+    bg: String,
+    caret: String,
+    main: String,
+    sub: String,
+    sub_alt: String,
+    text: String,
+    error: String,
+    error_extra: String,
+    colorful_error: String,
+    colorful_error_extra: String,
+    #[serde(default)]
+    has_css: bool,
+}
+
+/// Set the theme's CSS variables on `<html>` (`theme-controller.ts`).
+pub(crate) fn apply_theme(name: &str) {
+    thread_local! {
+        static THEMES: HashMap<String, ThemeColors> =
+            serde_json::from_str(include_str!("../../../web/static/themes.json")).unwrap_or_default();
+    }
+    THEMES.with(|themes| {
+        let Some(t) = themes.get(name).or_else(|| themes.get("serika_dark")) else { return };
+        let Some(root) = document().document_element() else { return };
+        let Ok(root) = root.dyn_into::<web_sys::HtmlElement>() else { return };
+        let style = root.style();
+        for (k, v) in [
+            ("--bg-color", &t.bg),
+            ("--caret-color", &t.caret),
+            ("--main-color", &t.main),
+            ("--sub-color", &t.sub),
+            ("--sub-alt-color", &t.sub_alt),
+            ("--text-color", &t.text),
+            ("--error-color", &t.error),
+            ("--error-extra-color", &t.error_extra),
+            ("--colorful-error-color", &t.colorful_error),
+            ("--colorful-error-extra-color", &t.colorful_error_extra),
+        ] {
+            let _ = style.set_property(k, v);
+        }
+        // Theme.tsx: `<link id="currentTheme">` for themes with extra CSS
+        let doc = document();
+        let existing = doc.get_element_by_id("currentTheme");
+        if t.has_css {
+            let link = existing.unwrap_or_else(|| {
+                let l = doc.create_element("link").expect("link");
+                let _ = l.set_attribute("rel", "stylesheet");
+                l.set_id("currentTheme");
+                if let Some(head) = doc.head() {
+                    let _ = head.append_child(&l);
+                }
+                l
+            });
+            let href = format!("./themes/{name}.css");
+            if link.get_attribute("href").as_deref() != Some(href.as_str()) {
+                let _ = link.set_attribute("href", &href);
+                let _ = link.set_attribute("data-name", name);
+            }
+        } else if let Some(l) = existing {
+            l.remove();
+        }
+    });
+}
+
+/// A theme's bg, main, sub and text colors, for its bubbles.
+fn theme_bubble_colors(name: &str) -> Option<(String, String, String, String)> {
+    thread_local! {
+        static THEMES: HashMap<String, ThemeColors> =
+            serde_json::from_str(include_str!("../../../web/static/themes.json")).unwrap_or_default();
+    }
+    THEMES.with(|t| t.get(name).map(|c| (c.bg.clone(), c.main.clone(), c.sub.clone(), c.text.clone())))
+}
+
+fn document() -> web_sys::Document {
+    web_sys::window().and_then(|w| w.document()).expect("document")
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    let ui = Ui::new();
+    provide_context(ui);
+
+    Effect::new(move |_| apply_theme(&ui.config.with(|c| c.theme.clone())));
+    // Funbox.tsx: body classes and funbox stylesheets
+    Effect::new(move |_| {
+        let funbox = ui.config.with(|c| c.funbox.clone());
+        let Some(body) = document().body() else { return };
+        let classes: Vec<String> = engine::funbox::effects::body_classes(&funbox, &funbox, false);
+        let keep: Vec<String> = body.class_name().split_whitespace()
+            .filter(|c| !c.starts_with("fb-") && *c != "ignore-reduced-motion" && *c != "crtmode")
+            .map(String::from).collect();
+        body.set_class_name(&keep.into_iter().chain(classes).collect::<Vec<_>>().join(" "));
+        if let Ok(old) = document().query_selector_all("link[data-funbox]") {
+            for i in 0..old.length() {
+                if let Some(n) = old.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) { n.remove(); }
+            }
+        }
+        if let Some(head) = document().head() {
+            for name in &funbox {
+                if let Some(href) = engine::funbox::effects::css_file(name) {
+                    if let Ok(link) = document().create_element("link") {
+                        let _ = link.set_attribute("rel", "stylesheet");
+                        let _ = link.set_attribute("href", &href);
+                        let _ = link.set_attribute("data-funbox", name);
+                        let _ = head.append_child(&link);
+                    }
+                }
+            }
+        }
+    });
+    // components/core/Font.tsx: --font from the local font or the config,
+    // then the language's preferred font
+    Effect::new(move |_| {
+        let font = if ui.local_font.with(|f| f.is_some()) {
+            "LOCALCUSTOM".to_string()
+        } else {
+            ui.config.with(|c| c.font_family.clone())
+        };
+        let mut fonts = vec![format!("\"{}\"", font.replace('_', " "))];
+        if let Some(p) = ui.preferred_font.get() {
+            fonts.push(format!("\"{}\"", p.replace('_', " ")));
+        }
+        fonts.extend(["\"Roboto Mono\"".to_string(), "\"Vazirharf\"".to_string(), "monospace".to_string()]);
+        let fonts = fonts.join(",");
+        if let Some(root) = document().document_element().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = root.style().set_property("--font", &fonts);
+        }
+    });
+
+    // Font.tsx: the uploaded local font's @font-face
+    Effect::new(move |_| {
+        let doc = document();
+        let existing = doc.get_element_by_id("localFontFace");
+        match ui.local_font.get() {
+            Some(url) => {
+                let el = existing.unwrap_or_else(|| {
+                    let el = doc.create_element("style").expect("style");
+                    el.set_id("localFontFace");
+                    if let Some(head) = doc.head() {
+                        let _ = head.append_child(&el);
+                    }
+                    el
+                });
+                el.set_text_content(Some(&format!(
+                    "@font-face {{ font-family: LOCALCUSTOM; src: url({url}); font-weight: 400; font-style: normal; font-display: block; }}"
+                )));
+            }
+            None => {
+                if let Some(el) = existing {
+                    el.remove();
+                }
+            }
+        }
+    });
+
+    // boot after the first render so the textarea exists
+    // a timeout, not an animation frame: frames pause while the tab is hidden
+    let _ = set_timeout(move || controller::boot(ui), std::time::Duration::ZERO);
+
+    // typing anywhere focuses the test; resizes re-lay out the words
+    let _ = window_event_listener(ev::keydown, move |e: web_sys::KeyboardEvent| {
+        let target_is_input = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "BUTTON" | "SELECT"));
+        if !target_is_input && ui.page.get_untracked() == Page::Test && e.key().chars().count() == 1 {
+            focus_input();
+        }
+        if !target_is_input && e.key() == "Tab" {
+            if let Some(b) = document().get_element_by_id("restartTestButton") {
+                e.prevent_default();
+                let _ = b.dyn_into::<web_sys::HtmlElement>().map(|b| b.focus());
+            }
+        }
+    });
+    let _ = window_event_listener(ev::resize, move |_| controller::relayout());
+    let _ = window_event_listener(ev::popstate, move |_| controller::on_popstate());
+    Effect::new(move |_| controller::sync_url(ui.page.get()));
+
+    // command line: esc (unless esc is quick restart) or ctrl/cmd + shift + p
+    let cl = CommandLineState::new();
+    provide_context(cl);
+    provide_context(CommandLineOpener(std::sync::Arc::new(move |key: &str| cl.show_subgroup(ui, key))));
+    // states/test.ts keymapLayoutObject: fetch the keymap's layout
+    Effect::new(move |_| {
+        let (on, name, mirrored) = ui.config.with(|c| {
+            (
+                c.keymap_mode != engine::config::KeymapMode::Off,
+                crate::keymap::keymap_layout_name(c).0,
+                c.funbox.iter().any(|f| f == "layout_mirror"),
+            )
+        });
+        if !on {
+            return;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(text) = controller::fetch_text(&format!("layouts/{name}.json")).await else {
+                ui.notify_error(format!("Failed to load keymap layout {name}"));
+                return;
+            };
+            if let Ok(layout) = serde_json::from_str::<crate::keymap::LayoutObject>(&text) {
+                ui.keymap_layout.set(Some(if mirrored { layout.mirrored() } else { layout }));
+            }
+        });
+    });
+    provide_context(CustomTextOpen(RwSignal::new(false)));
+    let simple_modal = crate::simple_modal::SimpleModalState(RwSignal::new(None));
+    crate::simple_modal::register(simple_modal);
+    provide_context(simple_modal);
+    let _ = window_event_listener(ev::keydown, move |e: web_sys::KeyboardEvent| {
+        let quick_restart_esc = ui.config.with_untracked(|c| c.quick_restart == engine::config::QuickRestart::Esc);
+        let open_combo = (e.key() == "Escape" && !quick_restart_esc)
+            || ((e.ctrl_key() || e.meta_key()) && e.shift_key() && e.key().eq_ignore_ascii_case("p"));
+        if open_combo && !cl.open.get_untracked() {
+            e.prevent_default();
+            cl.show();
+        }
+    });
+
+    view! {
+        <div id="app" class="content-grid">
+            <Header/>
+            <main class="pageTest">
+                {move || match ui.page.get() {
+                    Page::Test => view! { <TestPage/> }.into_any(),
+                    Page::Result => view! { <ResultPage/> }.into_any(),
+                    Page::Settings => view! { <crate::settings::SettingsPage/> }.into_any(),
+                    Page::About => view! { <crate::about::AboutPage/> }.into_any(),
+                }}
+            </main>
+            <Footer/>
+            <Notifications/>
+            <CommandLine/>
+            <CustomTextModal/>
+            <CustomBackground/>
+            <crate::simple_modal::SimpleModal/>
+            <ScrollToTop/>
+            // Overlays.tsx: the touch-device command line button
+            <button type="button" id="commandLineMobileButton" tabindex="-1" on:click=move |_| cl.show()>
+                <i class="fa-terminal fas"></i>
+            </button>
+        </div>
+    }
+}
+
+/// `footer/ScrollToTop.tsx`.
+#[component]
+fn ScrollToTop() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let visible = RwSignal::new(false);
+    let handle = window_event_listener(ev::scroll, move |_| {
+        let y = web_sys::window().and_then(|w| w.scroll_y().ok()).unwrap_or(0.0);
+        visible.set(y > 100.0);
+    });
+    on_cleanup(move || handle.remove());
+    let hidden = move || matches!(ui.page.get(), Page::Test | Page::Result) || !visible.get();
+    view! {
+        <div class="contentGrid scrollToTop">
+            <button type="button" tabindex="-1" class:invisibleButton=hidden on:click=move |_| {
+                visible.set(false);
+                if let Some(w) = web_sys::window() {
+                    let opts = web_sys::ScrollToOptions::new();
+                    opts.set_top(0.0);
+                    opts.set_behavior(web_sys::ScrollBehavior::Smooth);
+                    w.scroll_to_with_scroll_to_options(&opts);
+                }
+            }>
+                <i class="fa-angle-double-up fas"></i>
+            </button>
+        </div>
+    }
+}
+
+#[component]
+fn Header() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    view! {
+        <header id="header" class:focus=move || ui.test_active.get()>
+            <button class="logo" aria-label="Monkeytype Home" on:click=move |_| controller::show_test()>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="-680 -1030 300 180" class="logoIcon"><g>
+                    <path d="M -430 -910 L -430 -910 C -424.481 -910 -420 -905.519 -420 -900 L -420 -900 C -420 -894.481 -424.481 -890 -430 -890 L -430 -890 C -435.519 -890 -440 -894.481 -440 -900 L -440 -900 C -440 -905.519 -435.519 -910 -430 -910 Z"></path>
+                    <path d="M -570 -910 L -510 -910 C -504.481 -910 -500 -905.519 -500 -900 L -500 -900 C -500 -894.481 -504.481 -890 -510 -890 L -570 -890 C -575.519 -890 -580 -894.481 -580 -900 L -580 -900 C -580 -905.519 -575.519 -910 -570 -910 Z"></path>
+                    <path d="M -590 -970 L -590 -970 C -584.481 -970 -580 -965.519 -580 -960 L -580 -940 C -580 -934.481 -584.481 -930 -590 -930 L -590 -930 C -595.519 -930 -600 -934.481 -600 -940 L -600 -960 C -600 -965.519 -595.519 -970 -590 -970 Z"></path>
+                    <path d="M -639.991 -960.515 C -639.72 -976.836 -626.385 -990 -610 -990 L -610 -990 C -602.32 -990 -595.31 -987.108 -590 -982.355 C -584.69 -987.108 -577.68 -990 -570 -990 L -570 -990 C -553.615 -990 -540.28 -976.836 -540.009 -960.515 C -540.001 -960.345 -540 -960.172 -540 -960 L -540 -960 L -540 -940 C -540 -934.481 -544.481 -930 -550 -930 L -550 -930 C -555.519 -930 -560 -934.481 -560 -940 L -560 -960 L -560 -960 C -560 -965.519 -564.481 -970 -570 -970 C -575.519 -970 -580 -965.519 -580 -960 L -580 -960 L -580 -960 L -580 -940 C -580 -934.481 -584.481 -930 -590 -930 L -590 -930 C -595.519 -930 -600 -934.481 -600 -940 L -600 -960 L -600 -960 L -600 -960 L -600 -960 L -600 -960 L -600 -960 L -600 -960 L -600 -960 C -600 -965.519 -604.481 -970 -610 -970 C -615.519 -970 -620 -965.519 -620 -960 L -620 -960 L -620 -940 C -620 -934.481 -624.481 -930 -630 -930 L -630 -930 C -635.519 -930 -640 -934.481 -640 -940 L -640 -960 L -640 -960 C -640 -960.172 -639.996 -960.344 -639.991 -960.515 Z"></path>
+                    <path d="M -460 -930 L -460 -900 C -460 -894.481 -464.481 -890 -470 -890 L -470 -890 C -475.519 -890 -480 -894.481 -480 -900 L -480 -930 L -508.82 -930 C -514.99 -930 -520 -934.481 -520 -940 L -520 -940 C -520 -945.519 -514.99 -950 -508.82 -950 L -431.18 -950 C -425.01 -950 -420 -945.519 -420 -940 L -420 -940 C -420 -934.481 -425.01 -930 -431.18 -930 L -460 -930 Z"></path>
+                    <path d="M -470 -990 L -430 -990 C -424.481 -990 -420 -985.519 -420 -980 L -420 -980 C -420 -974.481 -424.481 -970 -430 -970 L -470 -970 C -475.519 -970 -480 -974.481 -480 -980 L -480 -980 C -480 -985.519 -475.519 -990 -470 -990 Z"></path>
+                    <path d="M -630 -910 L -610 -910 C -604.481 -910 -600 -905.519 -600 -900 L -600 -900 C -600 -894.481 -604.481 -890 -610 -890 L -630 -890 C -635.519 -890 -640 -894.481 -640 -900 L -640 -900 C -640 -905.519 -635.519 -910 -630 -910 Z"></path>
+                    <path d="M -515 -990 L -510 -990 C -504.481 -990 -500 -985.519 -500 -980 L -500 -980 C -500 -974.481 -504.481 -970 -510 -970 L -515 -970 C -520.519 -970 -525 -974.481 -525 -980 L -525 -980 C -525 -985.519 -520.519 -990 -515 -990 Z"></path>
+                    <path d="M -660 -910 L -680 -910 L -680 -980 C -680 -1007.596 -657.596 -1030 -630 -1030 L -430 -1030 C -402.404 -1030 -380 -1007.596 -380 -980 L -380 -900 C -380 -872.404 -402.404 -850 -430 -850 L -630 -850 C -657.596 -850 -680 -872.404 -680 -900 L -680 -920 L -660 -920 L -660 -900 C -660 -883.443 -646.557 -870 -630 -870 L -430 -870 C -413.443 -870 -400 -883.443 -400 -900 L -400 -980 C -400 -996.557 -413.443 -1010 -430 -1010 L -630 -1010 C -646.557 -1010 -660 -996.557 -660 -980 L -660 -910 Z"></path>
+                </g></svg>
+                <div class="logoTextWrapper">
+                    <div class="logoSubtext">"monkey see"</div>
+                    <h1 class="logoText">"monkeytype"</h1>
+                </div>
+            </button>
+            <nav class="nav">
+                <button class="textButton navButton" aria-label="test" data-nav-item="test" on:click=move |_| controller::show_test()><i class="fas fa-fw fa-keyboard"></i></button>
+                <button class="textButton navButton" aria-label="leaderboards" data-nav-item="leaderboards" on:click=move |_| ui.notify("Leaderboards are not ported yet".into())><i class="fas fa-fw fa-crown"></i></button>
+                <button class="textButton navButton" aria-label="about" data-nav-item="about" on:click=move |_| controller::show_page(Page::About)><i class="fas fa-fw fa-info"></i></button>
+                <button class="textButton navButton" aria-label="settings" data-nav-item="settings" on:click=move |_| controller::show_settings()><i class="fas fa-fw fa-cog"></i></button>
+                <div class="grow"></div>
+                <button class="textButton navButton" aria-label="notifications" data-nav-item="alerts"><i class="fas fa-fw fa-bell"></i></button>
+                <button class="textButton navButton" aria-label="account" data-nav-item="login" on:click=move |_| ui.notify("Accounts are not ported yet".into())><i class="fa-user far fa-fw"></i></button>
+            </nav>
+        </header>
+    }
+}
+
+/// `TCButton` in `TestConfig.tsx`: a text button with an optional fixed-width icon.
+#[component]
+fn TcButton(
+    #[prop(optional, into)] text: String,
+    #[prop(into)] active: Signal<bool>,
+    #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional, into)] icon: Option<&'static str>,
+    #[prop(optional, into)] class: &'static str,
+    on_click: impl Fn() + 'static,
+) -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let class = format!("textButton tcButton {class}");
+    view! {
+        <button type="button"
+            class=class
+            class:active=move || active.get()
+            disabled=move || disabled.get() || ui.test_active.get() || ui.page.get() == Page::Result
+            on:click=move |_| on_click()
+        >
+            {icon.map(|i| view! { <i class=format!("{i} fas fa-fw")></i> })}
+            {text}
+        </button>
+    }
+}
+
+#[component]
+fn TestConfigBar() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let cfg = ui.config;
+    let mode = move || cfg.with(|c| c.mode);
+    // isFocusMode() || isTestFinished(): faded out, but still taking space
+    let faded = move || ui.test_active.get() || ui.page.get() == Page::Result;
+
+    let set_mode = |m: Mode| controller::set_config(move |c: &mut Config| c.set_with_overrides("mode", |c| c.mode = m));
+    let custom_open = use_context::<CustomTextOpen>().unwrap();
+    let is_zen = move || mode() == Mode::Zen;
+
+    view! {
+        <div id="testConfig" data-ui-element="testConfig" class:faded=faded>
+            // PuncAndNum
+            <div class="puncAndNum" style:opacity=move || if is_zen() { "0" } else { "1" }>
+                <div class="card">
+                    <TcButton icon="fa-at" text="punctuation"
+                        active=Signal::derive(move || cfg.with(|c| c.punctuation))
+                        disabled=Signal::derive(move || matches!(mode(), Mode::Zen | Mode::Quote))
+                        on_click=|| controller::set_config(|c| c.punctuation = !c.punctuation)/>
+                    <TcButton icon="fa-hashtag" text="numbers"
+                        active=Signal::derive(move || cfg.with(|c| c.numbers))
+                        disabled=Signal::derive(move || matches!(mode(), Mode::Zen | Mode::Quote))
+                        on_click=|| controller::set_config(|c| c.numbers = !c.numbers)/>
+                </div>
+            </div>
+            // Mode
+            <div class="card mode">
+                <TcButton icon="fa-clock" text="time" active=Signal::derive(move || mode() == Mode::Time) on_click=move || set_mode(Mode::Time)/>
+                <TcButton icon="fa-font" text="words" active=Signal::derive(move || mode() == Mode::Words) on_click=move || set_mode(Mode::Words)/>
+                <TcButton icon="fa-quote-left" text="quote" active=Signal::derive(move || mode() == Mode::Quote) on_click=move || set_mode(Mode::Quote)/>
+                <TcButton icon="fa-mountain" text="zen" active=Signal::derive(move || mode() == Mode::Zen) on_click=move || set_mode(Mode::Zen)/>
+                <TcButton icon="fa-wrench" text="custom" active=Signal::derive(move || mode() == Mode::Custom) on_click=move || set_mode(Mode::Custom)/>
+            </div>
+            // Mode2
+            <div class="mode2Wrapper">
+                <div class="mode2Inner" style:opacity=move || if is_zen() { "0" } else { "1" }>
+                    <div class="card mode2" class:hidden=move || mode() != Mode::Time>
+                        {[15u32, 30, 60, 120].into_iter().map(|t| view! {
+                            <TcButton text=t.to_string()
+                                active=Signal::derive(move || cfg.with(|c| c.time == t))
+                                on_click=move || controller::set_config(move |c| c.time = t)/>
+                        }).collect_view()}
+                        <TcButton icon="fa-tools"
+                            active=Signal::derive(move || cfg.with(|c| ![15, 30, 60, 120].contains(&c.time)))
+                            on_click=controller::show_test_duration_modal/>
+                    </div>
+                    <div class="card mode2" class:hidden=move || mode() != Mode::Words>
+                        {[10u32, 25, 50, 100].into_iter().map(|w| view! {
+                            <TcButton text=w.to_string()
+                                active=Signal::derive(move || cfg.with(|c| c.words == w))
+                                on_click=move || controller::set_config(move |c| c.words = w)/>
+                        }).collect_view()}
+                        <TcButton icon="fa-tools"
+                            active=Signal::derive(move || cfg.with(|c| ![10, 25, 50, 100].contains(&c.words)))
+                            on_click=controller::show_word_amount_modal/>
+                    </div>
+                    <div class="card mode2" class:hidden=move || mode() != Mode::Quote>
+                        {[("all", -1i32), ("short", 0), ("medium", 1), ("long", 2), ("thicc", 3)].into_iter().map(|(label, len)| view! {
+                            <TcButton text=label
+                                active=Signal::derive(move || cfg.with(|c| {
+                                    let mut q = c.quote_length.clone();
+                                    q.sort();
+                                    if len == -1 { q == vec![0, 1, 2, 3] } else { q == vec![len] }
+                                }))
+                                on_click=move || controller::set_config(move |c| c.quote_length = if len == -1 { vec![0, 1, 2, 3] } else { vec![len] })/>
+                        }).collect_view()}
+                        <TcButton icon="fa-search"
+                            active=Signal::derive(move || cfg.with(|c| c.quote_length == vec![-2]))
+                            on_click=move || ui.notify("Quote search is not ported yet".into())/>
+                    </div>
+                    <div class="card mode2" class:hidden=move || mode() != Mode::Custom>
+                        <TcButton text="change" active=Signal::derive(|| false)
+                            on_click=(move || custom_open.0.set(true))/>
+                    </div>
+                </div>
+                <TcButton icon="fa-share" class="shareButton" active=Signal::derive(|| false)
+                    on_click=move || ui.notify("Sharing test settings is not ported yet".into())/>
+            </div>
+        </div>
+        <button type="button" class="button mobileTestConfig" on:click=move |_| ui.notify("Mobile test settings are not ported yet".into())>
+            <i class="fa-cog fas"></i>"test settings"
+        </button>
+    }
+}
+
+/// `modes-notice/TestModesNotice.tsx`: the row of active mode notices.
+#[component]
+fn TestModesNotice() -> impl IntoView {
+    use engine::config::*;
+    let ui = use_context::<Ui>().unwrap();
+    let cl = use_context::<CommandLineState>().unwrap();
+    let cfg = ui.config;
+    // Notice.tsx: a text button opening the commandline, or a plain div
+    let notice = move |when: Signal<bool>, icon: Option<&'static str>, class: &'static str, text: Signal<String>, open: Option<&'static str>| {
+        view! {
+            <Show when=move || when.get()>
+                {match open {
+                    Some(key) => view! {
+                        <button type="button" class=format!("textButton notice {class}") on:click=move |_| cl.show_subgroup(ui, key)>
+                            {icon.map(|i| view! { <i class=format!("{i} fas")></i> })}
+                            {move || text.get()}
+                        </button>
+                    }.into_any(),
+                    None => view! {
+                        <div class=format!("notice divNotice {class}")>
+                            {icon.map(|i| view! { <i class=format!("{i} fas")></i> })}
+                            {move || text.get()}
+                        </div>
+                    }.into_any(),
+                }}
+            </Show>
+        }
+    };
+    let fmt = move || cfg.with(|c| engine::format::Formatting {
+        typing_speed_unit: c.typing_speed_unit,
+        always_show_decimal_places: c.always_show_decimal_places,
+    });
+    let unit = move || cfg.with(|c| c.typing_speed_unit.as_str().to_string());
+    let s = |f: fn(&Config) -> bool| Signal::derive(move || cfg.with(f));
+    let t = |f: fn(&Config) -> String| Signal::derive(move || cfg.with(f));
+    let speed = move |wpm: f64| format!("{} {}", fmt().typing_speed(Some(wpm), Some(false)), unit());
+    view! {
+        <div class="testModesNotice" class:faded=move || ui.test_active.get()>
+            <Show when=move || cfg.with(|c| c.mode == Mode::Zen)>
+                <div class="notice divNotice"><kbd>"shift + enter"</kbd>" to finish zen"</div>
+            </Show>
+            <Show when=move || cfg.with(|c| c.quick_restart == QuickRestart::Enter && c.funbox.iter().any(|f| f == "58008"))>
+                <div class="notice divNotice"><kbd>"enter"</kbd>" to restart"</div>
+            </Show>
+            {notice(s(|c| c.mode != Mode::Zen && !c.funbox.iter().any(|f| f == "polyglot")), Some("fa-globe-americas"), "",
+                t(|c| {
+                    let l = if c.mode == Mode::Quote { engine::text::remove_language_size(&c.language) } else { c.language.clone() };
+                    l.replace('_', " ")
+                }), Some("language"))}
+            {notice(s(|c| c.funbox.iter().any(|f| f == "polyglot")), Some("fa-globe-americas"), "",
+                t(|c| c.custom_polyglot.iter().map(|l| engine::text::remove_language_size(l).replace('_', " ")).collect::<Vec<_>>().join(", ")), Some("customPolyglot"))}
+            {notice(s(|c| c.difficulty == Difficulty::Expert), Some("fa-star-half-alt"), "", t(|_| "expert".into()), Some("difficulty"))}
+            {notice(s(|c| c.difficulty == Difficulty::Master), Some("fa-star"), "", t(|_| "master".into()), Some("difficulty"))}
+            {notice(s(|c| c.blind_mode), Some("fa-eye-slash"), "", t(|_| "blind".into()), Some("blindMode"))}
+            {notice(s(|c| c.lazy_mode), Some("fa-couch"), "", t(|_| "lazy".into()), Some("lazyMode"))}
+            {notice(s(|c| c.pace_caret != PaceCaret::Off), Some("fa-tachometer-alt"), "",
+                Signal::derive(move || {
+                    let (kind, custom) = cfg.with(|c| (c.pace_caret, c.pace_caret_custom_speed));
+                    let label = match kind { PaceCaret::Off => "custom".to_string(), PaceCaret::TagPb => "tag pb".to_string(), k => k.as_str().to_string() };
+                    let wpm = if kind == PaceCaret::Custom { custom } else { 0.0 };
+                    format!("{label} pace {}", speed(wpm))
+                }), Some("paceCaret"))}
+            {notice(s(|c| c.min_wpm != MinWpm::Off), Some("fa-bomb"), "",
+                Signal::derive(move || format!("min {}", speed(cfg.with(|c| c.min_wpm_custom_speed)))), Some("minWpm"))}
+            {notice(s(|c| c.min_acc != MinAcc::Off), Some("fa-bomb"), "",
+                Signal::derive(move || format!("min {} acc", fmt().accuracy(Some(cfg.with(|c| c.min_acc_custom)), Some(false)).trim_end_matches('%'))), Some("minAcc"))}
+            {notice(s(|c| c.min_burst != MinBurst::Off), Some("fa-bomb"), "",
+                Signal::derive(move || {
+                    let flex = cfg.with(|c| c.min_burst == MinBurst::Flex);
+                    format!("min {} burst {}", speed(cfg.with(|c| c.min_burst_custom_speed)), if flex { "(flex)" } else { "" })
+                }), Some("minBurst"))}
+            {notice(s(|c| !c.funbox.is_empty()), Some("fa-gamepad"), "",
+                t(|c| c.funbox.iter().map(|f| f.replace('_', " ")).collect::<Vec<_>>().join(", ")), Some("funbox"))}
+            {notice(s(|c| c.confidence_mode != ConfidenceMode::Off), Some("fa-backspace"), "",
+                t(|c| if c.confidence_mode == ConfidenceMode::Max { "max confidence".into() } else { "confidence".into() }), Some("confidenceMode"))}
+            {notice(s(|c| c.stop_on_error != StopOnError::Off), Some("fa-hand-paper"), "",
+                t(|c| format!("stop on {}", c.stop_on_error.as_str())), Some("stopOnError"))}
+            {notice(s(|c| c.delete_on_error != DeleteOnError::Off), Some("fa-eraser"), "",
+                t(|c| format!("delete on {}", c.delete_on_error.as_str().replace('_', " "))), Some("deleteOnError"))}
+            {notice(s(|c| c.layout != "default"), Some("fa-keyboard"), "",
+                t(|c| format!("emulating {}", c.layout.replace('_', " "))), Some("layout"))}
+            {notice(s(|c| c.opposite_shift_mode != OppositeShiftMode::Off), Some("fa-exchange-alt"), "",
+                t(|c| format!("opposite shift{}", if c.opposite_shift_mode == OppositeShiftMode::Keymap { " (keymap)" } else { "" })), Some("oppositeShiftMode"))}
+        </div>
+    }
+}
+
+#[component]
+fn TestPage() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let cfg = ui.config;
+    view! {
+        <div class="full-width testConfigRow">
+            <TestConfigBar/>
+        </div>
+        <div id="typingTest">
+            <TestModesNotice/>
+            <LiveStats/>
+            <div
+                id="wordsWrapper"
+                style:font-size=move || cfg.with(|c| format!("{}rem", c.font_size))
+                style:height=move || ui.wrapper_height.get().map(|h| format!("{h}px")).unwrap_or_default()
+                on:click=move |_| focus_input()
+            >
+                <textarea
+                    id="wordsInput"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    spellcheck="false"
+                    tabindex="0"
+                    on:keydown=controller::on_keydown
+                    on:keyup=controller::on_keyup
+                    on:beforeinput=controller::on_before_input
+                    on:input=move |e: ev::Event| {
+                        if let Ok(ie) = e.dyn_into::<web_sys::InputEvent>() { controller::on_input(ie) }
+                    }
+                    on:compositionstart=|_| controller::on_composition_start()
+                    on:compositionupdate=|e: web_sys::CompositionEvent| controller::on_composition_update(e.data().unwrap_or_default())
+                    on:compositionend=|e: web_sys::CompositionEvent| controller::on_composition_end(e.data().unwrap_or_default())
+                    on:focus=move |_| { ui.focused.set(true); controller::keep_caret_at_end(); }
+                    on:blur=move |_| ui.focused.set(false)
+                    on:select=|_| controller::keep_caret_at_end()
+                    on:copy=|e| e.prevent_default()
+                    on:paste=|e| e.prevent_default()
+                ></textarea>
+                <div
+                    id="caret"
+                    class=move || {
+                        let c = cfg.with(|c| (c.caret_style.as_str(), c.smooth_caret == engine::config::SmoothCaret::Off));
+                        // blinking stops while typing (focus mode); hard blink when smooth caret is off
+                        let blink = if ui.test_active.get() { "" } else if c.1 { " flashHard" } else { " flashing" };
+                        format!("{}{}", c.0, blink)
+                    }
+                    class:hidden=move || !ui.focused.get() || ui.caret.get().is_none()
+                    style:left=move || ui.caret.get().map(|c| format!("{}px", c.left)).unwrap_or_default()
+                    style:top=move || ui.caret.get().map(|c| format!("{}px", c.top)).unwrap_or_default()
+                    style:width=move || ui.caret.get().and_then(|c| c.width).map(|w| format!("{w}px")).unwrap_or_default()
+                    style:transition-duration=move || ui.caret.get().map(|c| format!("{}ms", c.duration)).unwrap_or_default()
+                ></div>
+                <div
+                    id="paceCaret"
+                    class=move || cfg.with(|c| c.pace_caret_style.as_str().to_string())
+                    class:hidden=move || ui.pace_caret.get().is_none()
+                    style:left=move || ui.pace_caret.get().map(|c| format!("{}px", c.left)).unwrap_or_default()
+                    style:top=move || ui.pace_caret.get().map(|c| format!("{}px", c.top)).unwrap_or_default()
+                    style:transition-duration=move || ui.pace_caret.get().map(|c| format!("{}ms", c.duration)).unwrap_or_default()
+                ></div>
+                <div
+                    id="words"
+                    class:blurred=move || !ui.focused.get()
+                    class:noErrorBorder=move || cfg.with(|c| !c.custom_background.is_empty())
+                    class:blind=move || cfg.with(|c| c.blind_mode)
+                    class:flipped=move || cfg.with(|c| c.flip_test_colors)
+                    class:colorfulMode=move || cfg.with(|c| c.colorful_mode)
+                    class:hideExtraLetters=move || cfg.with(|c| c.hide_extra_letters)
+                    class=move || cfg.with(|c| format!("highlight-{} typed-effect-{}", c.highlight_mode.as_str().replace('_', "-"), c.typed_effect.as_str()))
+                >
+                    <For each=move || ui.words.get() key=|w| (w.index, w.html.clone(), w.typed, w.active, w.error) let:w>
+                        <div
+                            class="word"
+                            class:active=w.active
+                            class:typed=w.typed
+                            class:error=w.error
+                            data-wordindex=w.index.to_string()
+                            inner_html=w.html.clone()
+                        ></div>
+                    </For>
+                </div>
+                <div id="outOfFocusWarning" class:hidden=move || ui.focused.get()>
+                    "Click here or press any key to focus"
+                </div>
+            </div>
+            <crate::keymap::Keymap/>
+            <button
+                id="restartTestButton"
+                data-ui-element="restartTestButton"
+                class="textButton restart"
+                class:hidden=move || cfg.with(|c| c.quick_restart != engine::config::QuickRestart::Off)
+                class:faded=move || ui.test_active.get()
+                aria-label="Restart Test"
+                tabindex="0"
+                on:click=move |_| controller::restart(Default::default())
+            >
+                <i class="fa-redo-alt fas fa-fw"></i>
+            </button>
+        </div>
+    }
+}
+
+#[component]
+fn ResultPage() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let history_open = RwSignal::new(ui.result.with_untracked(|r| r.as_ref().is_some_and(|r| r.show_history)));
+    Effect::new(move |_| {
+        if let Some(show) = ui.result.with(|r| r.as_ref().map(|r| r.show_history)) {
+            history_open.set(show);
+        }
+    });
+    let prefocus: NodeRef<leptos::html::Div> = NodeRef::new();
+    // ResultButtons: focus a hidden element so tab lands on "next test"
+    Effect::new(move |_| {
+        if let Some(el) = prefocus.get() {
+            let _ = el.focus();
+        }
+    });
+    let stat = |label: &'static str, value: String| view! {
+        <div class="resultStat secondary">
+            <div class="label">{label}</div>
+            <div class="value">{value}</div>
+        </div>
+    };
+    let button = |id: &'static str, label: &'static str, icon: &'static str, f: Box<dyn Fn()>| view! {
+        <button type="button" class="text resultButton" id=id aria-label=label on:click=move |_| f()>
+            <i class=format!("{icon} fa-fw")></i>
+        </button>
+    };
+    view! {
+        <div id="result">
+            {move || ui.result.get().map(|r| view! {
+                <div id="resultScreenshotTarget">
+                    <div class="resultTop">
+                        <div class="mainStats">
+                            <div class="resultStat main">
+                                <div class="label">{r.unit.clone()}</div>
+                                <div class="value">{r.wpm.clone()}</div>
+                            </div>
+                            <div class="resultStat main">
+                                <div class="label">"acc"</div>
+                                <div class="value">{r.acc.clone()}</div>
+                            </div>
+                        </div>
+                        <ResultChart chart=r.chart.clone()/>
+                    </div>
+                    <div class="secondaryStats">
+                        <div class="resultStat secondary">
+                            <div class="label">"test type"</div>
+                            <div class="text">{r.test_type.iter().enumerate().map(|(i, t)| view! { {(i > 0).then(|| view! { <br/> })}{t.clone()} }).collect_view()}</div>
+                        </div>
+                        {(!r.other.is_empty()).then(|| view! {
+                            <div class="resultStat secondary">
+                                <div class="label">"other"</div>
+                                <div class="text">{r.other.iter().enumerate().map(|(i, t)| view! { {(i > 0).then(|| view! { <br/> })}{t.clone()} }).collect_view()}</div>
+                            </div>
+                        })}
+                        {stat("raw", r.raw.clone())}
+                        {stat("characters", r.characters.clone())}
+                        {stat("consistency", r.consistency.clone())}
+                        <div class="resultStat secondary">
+                            <div class="label">"time"</div>
+                            <div class="value">
+                                <div>{r.time.clone()}</div>
+                                <div class="timeNote">{r.time_afk.clone()}</div>
+                                <div class="timeNote">{r.time_today.clone()}</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="resultWordsHistory" class:hidden=move || !history_open.get()>
+                        <div class="title">
+                            <span>"input history"</span>
+                            <button type="button" tabindex="-1" id="copyWordsListButton" class="textButton titleButton first" aria-label="Copy words list"
+                                on:click=|_| controller::copy_words_list()><i class="fa-align-left fas fa-fw"></i></button>
+                            <button type="button" tabindex="-1" class="textButton titleButton" aria-label="Copy missed words list"
+                                on:click=|_| controller::copy_missed_words_list()><i class="fa-times fas fa-fw"></i></button>
+                            <button type="button" tabindex="-1" class="textButton titleButton" aria-label="Copy slow words list"
+                                on:click=|_| controller::copy_slow_words_list()><i class="fa-tachometer-alt fas fa-fw"></i></button>
+                            <button type="button" tabindex="-1" class="textButton titleButton" aria-label="Toggle burst heatmap"
+                                on:click=move |_| ui.notify("The burst heatmap is not ported yet".into())><i class="fa-fire-alt fas fa-fw"></i></button>
+                        </div>
+                        <div class="words" inner_html=r.history.join("")></div>
+                    </div>
+                    <div class="loginPrompt">
+                        <a href="#" on:click=move |e: ev::MouseEvent| { e.prevent_default(); ui.notify("Accounts are not ported yet".into()); }>"Sign in"</a>
+                        " to save your result"
+                    </div>
+                </div>
+            })}
+            <div tabindex="-1" class="prefocus" node_ref=prefocus></div>
+            <div class="resultButtons">
+                {button("restartTestButton", "Next test", "fa-chevron-right fas", Box::new(|| controller::restart(Default::default())))}
+                {button("restartTestButtonWithSameWordset", "Repeat test", "fa-sync-alt fas",
+                    Box::new(|| controller::restart(engine::session::RestartOptions { with_same_wordset: true, ..Default::default() })))}
+                {button("practiseWordsButton", "Practice words", "fa-exclamation-triangle fas", Box::new(move || ui.notify("Practice words is not ported yet".into())))}
+                {button("showWordHistoryButton", "Toggle words history", "fa-align-left fas", Box::new(move || history_open.update(|o| *o = !*o)))}
+                {button("watchReplayButton", "Watch replay", "fa-backward fas", Box::new(move || ui.notify("Replay is not ported yet".into())))}
+                {button("saveScreenshotButton", "Copy screenshot to clipboard", "fa-image far", Box::new(move || ui.notify("Screenshots are not ported yet".into())))}
+            </div>
+        </div>
+    }
+}
+
+/// The result chart: wpm and raw (burst) lines, errors as crosses
+/// (`ResultChart.tsx`, drawn as SVG instead of Chart.js).
+#[component]
+fn ResultChart(chart: ChartVm) -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    // resultChartDataVisibility (raw, burst, errors)
+    let show_raw = RwSignal::new(true);
+    let show_burst = RwSignal::new(true);
+    let show_errors = RwSignal::new(true);
+    let at_zero = Memo::new(move |_| ui.config.with(|c| c.start_graphs_at_zero));
+    let n = chart.wpm.len().max(1);
+    let max_speed = chart.wpm.iter().chain(chart.burst.iter()).cloned().fold(0.0_f64, f64::max).max(10.0);
+    let min_speed = chart.wpm.iter().chain(chart.burst.iter()).cloned().fold(f64::INFINITY, f64::min);
+    let max_err = chart.err.iter().cloned().max().unwrap_or(0).max(1) as f64;
+    // in percent of the plot area
+    let x = move |i: usize| if n <= 1 { 0.0 } else { 100.0 * i as f64 / (n - 1) as f64 };
+    let bounds = move || {
+        let top = (max_speed / 10.0).ceil() * 10.0;
+        let bottom = if at_zero.get() || !min_speed.is_finite() { 0.0 } else { ((min_speed / 10.0).floor() * 10.0).max(0.0) };
+        (bottom, if top > bottom { top } else { bottom + 10.0 })
+    };
+    let y = move |v: f64, (b, t): (f64, f64)| 100.0 * (1.0 - (v - b) / (t - b));
+    let ye = move |v: f64| 100.0 * (1.0 - v / max_err);
+    let wpm = chart.wpm.clone();
+    let burst = chart.burst.clone();
+    let path = move |data: &[f64], bt: (f64, f64)| {
+        data.iter().enumerate().map(|(i, v)| format!("{}{:.2},{:.2}", if i == 0 { "M" } else { "L" }, x(i), y(*v, bt))).collect::<String>()
+    };
+    let ticks = move || {
+        let (b, t) = bounds();
+        (0..=4).map(|i| b + (t - b) * i as f64 / 4.0).collect::<Vec<f64>>()
+    };
+    // integer error ticks
+    let err_step = (max_err / 4.0).ceil().max(1.0);
+    let err_ticks: Vec<f64> = (0..).map(|i| i as f64 * err_step).take_while(|t| *t <= max_err).collect();
+    let err = chart.err.clone();
+    let labels = chart.labels.clone();
+    let legend = |text: &'static str, sig: RwSignal<bool>, marker: AnyView, class: &'static str| view! {
+        <button type="button" tabindex="-1" class=format!("textButton legendButton {class}") on:click=move |_| sig.update(|v| *v = !*v)>
+            {marker}
+            <div class:lineThrough=move || !sig.get()>{text}</div>
+        </button>
+    };
+    view! {
+        <div class="resultChartWrapper">
+            <div class="chartLegend">
+                <button type="button" tabindex="-1" class="textButton legendButton"
+                    on:click=move |_| controller::apply_setting("startGraphsAtZero", &serde_json::Value::Bool(!ui.config.with_untracked(|c| c.start_graphs_at_zero)))>
+                    <i class="fa-chart-line fas"></i>"scale"
+                </button>
+                {legend("raw", show_raw, view! { <div class="legendLine dashed"></div> }.into_any(), "legendMain")}
+                {legend("burst", show_burst, view! { <div class="legendLine"></div> }.into_any(), "legendSub")}
+                {legend("errors", show_errors, view! { <i class="fa-times fas"></i> }.into_any(), "legendError")}
+            </div>
+            <div class="yTitle">"Words per Minute"</div>
+            <div class="yTitle right">"Errors"</div>
+            <div class="plot">
+                {move || ticks().into_iter().map(|t| {
+                    let top = y(t, bounds());
+                    view! {
+                        <div class="gridLine" style:top=format!("{top}%")></div>
+                        <div class="tick left" style:top=format!("{top}%")>{engine::format::js_number_to_string(t)}</div>
+                    }
+                }).collect_view()}
+                {err_ticks.iter().map(|t| view! {
+                    <div class="tick right" style:top=format!("{}%", ye(*t))>{engine::format::js_number_to_string(engine::js::math_round(*t))}</div>
+                }).collect_view()}
+                {labels.iter().enumerate().map(|(i, l)| view! {
+                    <div class="tick bottom" style:left=format!("{}%", x(i))>{l.clone()}</div>
+                }).collect_view()}
+                <svg class="resultChart" viewBox="0 0 100 100" preserveAspectRatio="none">
+                    <path class="burst" class:hidden=move || !show_burst.get() d=move || path(&burst, bounds())/>
+                    <path class="wpm" d=move || path(&wpm, bounds())/>
+                </svg>
+                {err.iter().enumerate().filter(|(_, e)| **e > 0).map(|(i, e)| view! {
+                    <i class="fa-times fas errMark" class:hidden=move || !show_errors.get()
+                        style:left=format!("{}%", x(i)) style:top=format!("{}%", ye(*e as f64))></i>
+                }).collect_view()}
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn Footer() -> impl IntoView {
+    use engine::config::QuickRestart;
+    let ui = use_context::<Ui>().unwrap();
+    let cl = use_context::<CommandLineState>().unwrap();
+    let cfg = ui.config;
+    let focus = move || ui.test_active.get();
+    // states/hotkeys.ts + Kbd.tsx
+    let quick_restart_key = move || match cfg.with(|c| c.quick_restart) {
+        QuickRestart::Off => "tab > enter",
+        QuickRestart::Tab => "tab",
+        QuickRestart::Esc => "escape",
+        QuickRestart::Enter => "enter",
+    };
+    let commandline_key = move || if cfg.with(|c| c.quick_restart == QuickRestart::Esc) { "tab" } else { "escape" };
+    let is_mac = web_sys::window().and_then(|w| w.navigator().user_agent().ok()).is_some_and(|ua| ua.contains("Mac"));
+    let is_firefox = web_sys::window().and_then(|w| w.navigator().user_agent().ok()).is_some_and(|ua| ua.contains("Firefox"));
+    let link = |text: &'static str, icon: &'static str, href: &'static str| view! {
+        <a class="textButton" href=href target="_blank" rel="noreferrer noopener">
+            <i class=format!("{icon} fa-fw")></i>{text}
+        </a>
+    };
+    let theme_text = move || cfg.with(|c| c.theme.replace('_', " "));
+    let theme_fav = move || cfg.with(|c| c.fav_themes.contains(&c.theme));
+    view! {
+        <footer id="footer">
+            <Show when=move || cfg.with(|c| c.show_key_tips)>
+                <div class="keyTips" class:faded=focus>
+                    <div><kbd>{quick_restart_key}</kbd><span>"- restart test"</span></div>
+                    <div>
+                        <kbd>{commandline_key}</kbd>
+                        {(!is_firefox).then(|| view! {
+                            "\u{a0}or\u{a0}"<kbd>{if is_mac { "shift + cmd + p" } else { "shift + ctrl + p" }}</kbd>
+                        })}
+                        <span>"- command line"</span>
+                    </div>
+                </div>
+            </Show>
+            <div class="footerBottom" class:faded=focus>
+                <div class="footerLinks">
+                    <button type="button" class="textButton" on:click=move |_| ui.notify("Contact is not ported yet".into())>
+                        <i class="fa-envelope fas fa-fw"></i>"contact"
+                    </button>
+                    <button type="button" class="textButton" on:click=move |_| ui.notify("Support is not ported yet".into())>
+                        <i class="fa-donate fas fa-fw"></i>"support"
+                    </button>
+                    {link("github", "fa-code fas", "https://github.com/monkeytypegame/monkeytype")}
+                    {link("discord", "fa-discord fab", "https://www.discord.gg/monkeytype")}
+                    {link("twitter", "fa-twitter fab", "https://x.com/monkeytype")}
+                    {link("terms", "fa-file-contract fas", "https://monkeytype.com/terms-of-service.html")}
+                    {link("security", "fa-shield-alt fas", "https://monkeytype.com/security-policy.html")}
+                    {link("privacy", "fa-lock fas", "https://monkeytype.com/privacy-policy.html")}
+                </div>
+                <div class="footerRight">
+                    <button type="button" class="textButton" aria-label="Shift-click to toggle custom theme"
+                        on:click=move |_| cl.show_subgroup(ui, "theme")>
+                        <div class="relative">
+                            <Show when=theme_fav>
+                                <div class="favIndicator"><i class="fa-star fas" style="font-size: 0.5em"></i></div>
+                            </Show>
+                            <i class="fa-palette fas fa-fw"></i>
+                        </div>
+                        <div class="text">{theme_text}</div>
+                    </button>
+                    <button type="button" class="textButton flex" on:click=move |_| ui.notify("Version history is not ported yet".into())>
+                        <i class="fa-code-branch fas fa-fw"></i>
+                        <div class="text">"localhost"</div>
+                    </button>
+                </div>
+            </div>
+        </footer>
+    }
+}
+
+#[component]
+fn Notifications() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    view! {
+        <div id="notifications" data-ui-element="notifications">
+            <Show when=move || ui.notifications.with(|n| n.iter().filter(|(_, _, e)| *e).count() > 1)>
+                <button type="button" class="clearAll" on:click=move |_| ui.notifications.set(Vec::new())>
+                    <i class="fa-times fas"></i>"Clear all"
+                </button>
+            </Show>
+            <For each=move || ui.notifications.get() key=|(id, _, _)| *id let:n>
+                {
+                    let (id, message, error) = n;
+                    view! {
+                        <div class="notificationWrap" class:hidden=move || ui.test_active.get()>
+                            <div class="notification" class:error=error class:notice=!error
+                                on:click=move |_| ui.notifications.update(|v| v.retain(|(i, _, _)| *i != id))>
+                                <div class="inner">
+                                    <div class="title">
+                                        <i class=if error { "fa-times-circle fas" } else { "fa-info-circle fas" }></i>
+                                        {if error { "Error" } else { "Notice" }}
+                                    </div>
+                                    <div>{message}</div>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                }
+            </For>
+        </div>
+    }
+}
+
+/// `showCommandline({ subgroupOverride })` for components outside the command line.
+#[derive(Clone)]
+pub struct CommandLineOpener(pub std::sync::Arc<dyn Fn(&str) + Send + Sync>);
+
+/// Command line state (`CommandlineModal.tsx`).
+#[derive(Clone, Copy)]
+pub struct CommandLineState {
+    /// Input mode: `(config key, prompt)`.
+    pub input_mode: RwSignal<Option<(String, String)>>,
+    pub open: RwSignal<bool>,
+    pub input: RwSignal<String>,
+    pub subgroup: RwSignal<Option<usize>>,
+    pub active: RwSignal<usize>,
+}
+
+impl CommandLineState {
+    fn new() -> Self {
+        Self { input_mode: RwSignal::new(None), open: RwSignal::new(false), input: RwSignal::new(String::new()), subgroup: RwSignal::new(None), active: RwSignal::new(0) }
+    }
+
+    fn show(&self) {
+        self.input_mode.set(None);
+        self.input.set(String::new());
+        self.subgroup.set(None);
+        self.active.set(0);
+        self.open.set(true);
+        let _ = set_timeout(
+            || {
+                if let Some(el) = document().get_element_by_id("commandLineInput") {
+                    let _ = el.dyn_into::<web_sys::HtmlElement>().map(|e| e.focus());
+                }
+            },
+            std::time::Duration::ZERO,
+        );
+    }
+
+    /// `showCommandline({ subgroupOverride })`: open on one config key's list.
+    fn show_subgroup(&self, ui: Ui, key: &str) {
+        self.show();
+        let (_, groups) = crate::commandline::build(&ui.config.get_untracked());
+        if let Some(i) = groups.iter().position(|g| g.config_key.as_deref() == Some(key)) {
+            self.subgroup.set(Some(i));
+        }
+    }
+
+
+    fn hide(&self, ui: Ui) {
+        self.open.set(false);
+        // drop any theme preview
+        apply_theme(&ui.config.with_untracked(|c| c.theme.clone()));
+        let _ = set_timeout(focus_input, std::time::Duration::ZERO);
+    }
+}
+
+#[component]
+fn CommandLine() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let cl = use_context::<CommandLineState>().unwrap();
+
+    let built = Memo::new(move |_| crate::commandline::build(&ui.config.get()));
+    let visible = Memo::new(move |_| {
+        let (root, groups) = built.get();
+        if cl.input_mode.get().is_some() {
+            return Vec::new();
+        }
+        let input = cl.input.get();
+        let single = ui.config.with(|c| c.single_list_command_line == engine::config::SingleListCommandLine::On);
+        match cl.subgroup.get() {
+            Some(i) => crate::commandline::filter(&groups[i].list, &input, false),
+            // single list: nothing until something is typed
+            None if single && input.is_empty() => Vec::new(),
+            None if single && !input.trim_start_matches('>').trim().is_empty() => {
+                // the auto switch theme pickers are not part of the single list
+                let all: Vec<_> = groups
+                    .iter()
+                    .filter(|g| !matches!(g.config_key.as_deref(), Some("themeLight" | "themeDark")))
+                    .flat_map(|g| g.list.iter().cloned())
+                    .collect();
+                crate::commandline::filter(&all, &input, true)
+            }
+            None => crate::commandline::filter(&root, &input, false),
+        }
+    });
+
+    // theme preview while moving through themes
+    Effect::new(move |_| {
+        if !cl.open.get() {
+            return;
+        }
+        let list = visible.get();
+        if let Some(c) = list.get(cl.active.get()) {
+            if let crate::commandline::Action::Set { key, value } = &c.action {
+                if key == "theme" {
+                    if let Some(name) = value.as_str() {
+                        apply_theme(name);
+                    }
+                    return;
+                }
+            }
+        }
+        apply_theme(&ui.config.with_untracked(|c| c.theme.clone()));
+    });
+
+    let run = move |index: usize| {
+        let list = visible.get_untracked();
+        let Some(cmd) = list.get(index).cloned() else { return };
+        match cmd.action {
+            crate::commandline::Action::Open(g) => {
+                cl.subgroup.set(Some(g));
+                cl.input.set(String::new());
+                cl.active.set(0);
+            }
+            crate::commandline::Action::Set { key, value } => {
+                cl.hide(ui);
+                controller::apply_setting(&key, &value);
+            }
+            crate::commandline::Action::ToggleFunbox(name) => {
+                cl.hide(ui);
+                controller::toggle_funbox(name);
+            }
+            crate::commandline::Action::Input { key, display } => {
+                let current = crate::commandline::current_value_string(&ui.config.get_untracked(), &key);
+                cl.input_mode.set(Some((key, display)));
+                cl.input.set(current);
+            }
+        }
+    };
+
+    let on_keydown = move |e: web_sys::KeyboardEvent| {
+        let len = visible.get_untracked().len().max(1);
+        match e.key().as_str() {
+            "ArrowDown" => {
+                e.prevent_default();
+                cl.active.update(|a| *a = (*a + 1) % len);
+            }
+            "Tab" if !e.shift_key() => {
+                e.prevent_default();
+                cl.active.update(|a| *a = (*a + 1) % len);
+            }
+            "ArrowUp" => {
+                e.prevent_default();
+                cl.active.update(|a| *a = (*a + len - 1) % len);
+            }
+            "Tab" => {
+                e.prevent_default();
+                cl.active.update(|a| *a = (*a + len - 1) % len);
+            }
+            "Enter" => {
+                e.prevent_default();
+                if let Some((key, _)) = cl.input_mode.get_untracked() {
+                    match crate::commandline::parse_input(&key, &cl.input.get_untracked(), &ui.config.get_untracked()) {
+                        Ok(value) => {
+                            cl.hide(ui);
+                            controller::apply_setting(&key, &value);
+                        }
+                        Err(msg) => ui.notify(msg),
+                    }
+                } else {
+                    run(cl.active.get_untracked());
+                }
+            }
+            "Escape" => {
+                e.prevent_default();
+                e.stop_propagation();
+                // goBackOrHide
+                if cl.input_mode.get_untracked().is_some() {
+                    cl.input_mode.set(None);
+                    cl.input.set(String::new());
+                } else if cl.subgroup.get_untracked().is_some() {
+                    cl.subgroup.set(None);
+                    cl.input.set(String::new());
+                    cl.active.set(0);
+                } else {
+                    cl.hide(ui);
+                }
+            }
+            _ => {}
+        }
+    };
+
+    view! {
+        <Show when=move || cl.open.get()>
+            <div id="commandLineWrapper" on:mousedown=(move |e: ev::MouseEvent| {
+                if e.target() == e.current_target() { cl.hide(ui); }
+            })>
+                <div id="commandLine" class="modal">
+                    <div class="searchRow">
+                        <i class=move || {
+                            let icon = if cl.input_mode.get().is_some() || cl.subgroup.get().is_some() { "fa-chevron-right" } else { "fa-search" };
+                            format!("{icon} fas fa-fw searchIcon")
+                        }></i>
+                        <input
+                            id="commandLineInput"
+                            type="text"
+                            autocomplete="off"
+                            placeholder=(move || match (cl.input_mode.get(), cl.subgroup.get()) {
+                                (Some((_, d)), _) => d,
+                                (None, Some(i)) => built.with(|(_, g)| g[i].title.clone()),
+                                (None, None) => "Search...".to_string(),
+                            })
+                            prop:value=move || cl.input.get()
+                            on:input=(move |e: ev::Event| { cl.input.set(event_target_value(&e)); cl.active.set(0); })
+                            on:keydown=on_keydown
+                        />
+                    </div>
+                    <div class="suggestions" class:hasItems=move || !visible.with(|v| v.is_empty())>
+                        <For
+                            each=(move || visible.get().into_iter().enumerate().collect::<Vec<(usize, crate::commandline::Command)>>())
+                            key=(|(i, c): &(usize, crate::commandline::Command)| (*i, c.id.clone()))
+                            let:item
+                        >
+                            {
+                                let (i, c) = item;
+                                let active_cfg = { let c = c.clone(); move || crate::commandline::is_active(&c, &ui.config.get()) };
+                                let single = cl.subgroup.get_untracked().is_none() && c.parent.is_some();
+                                let parent = c.parent.clone().unwrap_or_default();
+                                let is_row_active = move || cl.active.get() == i;
+                                let color = move || if is_row_active() { "textBg" } else { "textSub" };
+                                let is_config = matches!(c.action, crate::commandline::Action::Set { .. } | crate::commandline::Action::ToggleFunbox(_));
+                                // CommandIcon: in list mode the leading icon is the active check
+                                let use_check = !single && is_config;
+                                let fa = c.fa.clone().unwrap_or_else(|| "fa-chevron-right".into());
+                                let theme = match &c.action {
+                                    crate::commandline::Action::Set { key, value } if matches!(key.as_str(), "theme" | "themeLight" | "themeDark") =>
+                                        value.as_str().and_then(theme_bubble_colors).map(|b| (value.as_str().unwrap_or_default().to_string(), b)),
+                                    _ => None,
+                                };
+                                let is_theme = theme.is_some();
+                                let font = match &c.action {
+                                    crate::commandline::Action::Set { key, value } if key == "fontFamily" => value.as_str().map(|f| {
+                                        if f == "Comic_Sans_MS" { "Comic Sans MS".to_string() } else {
+                                            let system = crate::commandline::FONTS.iter().find(|(n, _)| n == f).is_none();
+                                            format!("{}{}", f.replace('_', " "), if system { "" } else { " Preview" })
+                                        }
+                                    }),
+                                    _ => None,
+                                };
+                                let check_class = { let a = active_cfg.clone(); move || format!("fa-check fas fa-fw mr2 {}{}", color(), if a() { "" } else { " invisible" }) };
+                                let check_class2 = check_class.clone();
+                                view! {
+                                    <div
+                                        class="entry"
+                                        class:active=is_row_active
+                                        class:themeEntry=is_theme
+                                        style:font-family=font
+                                        on:mousemove=(move |_| if cl.active.get_untracked() != i { cl.active.set(i) })
+                                        on:click=(move |_| run(i))
+                                    >
+                                        <div>
+                                            {if use_check {
+                                                view! { <i class=check_class></i> }.into_any()
+                                            } else {
+                                                let fa = fa.clone();
+                                                view! { <i class=move || format!("{fa} fas fa-fw mr2 {}", color())></i> }.into_any()
+                                            }}
+                                        </div>
+                                        <div>
+                                            {single.then(|| view! {
+                                                {parent.clone()}
+                                                <i class=move || format!("fa-chevron-right fas fa-fw mx2 {}", color())></i>
+                                                {is_config.then(|| view! { <i class=check_class2.clone()></i> })}
+                                            })}
+                                            {c.display.clone()}
+                                        </div>
+                                        {theme.map(|(name, (bg, main, sub, text))| {
+                                            let fav = move || ui.config.with(|c| c.fav_themes.contains(&name));
+                                            view! {
+                                                <div class="mr1" class:hidden=move || !fav()><i class="fa-star fas"></i></div>
+                                                <div class="themeBubbles inset"
+                                                    style=format!("--bubble-bg: {bg}; --bubble-main: {main}; --bubble-sub: {sub}; --bubble-text: {text};")></div>
+                                            }
+                                        })}
+                                    </div>
+                                }
+                            }
+                        </For>
+                    </div>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+/// Whether the custom text modal is open.
+#[derive(Clone, Copy)]
+pub struct CustomTextOpen(pub RwSignal<bool>);
+
+/// `CustomTextModal.tsx`.
+/// `Strings.cleanTypographySymbols`.
+fn clean_typography_symbols(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{201C}' | '\u{201D}' => out.push('"'),
+            '\u{2019}' | '\u{2018}' => out.push('\''),
+            ',' => out.push(','),
+            '\u{2014}' | '\u{2013}' => out.push('-'),
+            '\u{2026}' => out.push_str("..."),
+            '\u{AB}' => out.push_str("<<"),
+            '\u{BB}' => out.push_str(">>"),
+            '\u{2007}' | '\u{202F}' | '\u{A0}' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `Strings.replaceControlCharacters`.
+fn replace_control_characters(text: &str) -> String {
+    // /(?<!\\)\\t/g -> "\t"
+    let chars: Vec<char> = text.chars().collect();
+    let mut s = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && chars.get(i + 1) == Some(&'t') && (i == 0 || chars[i - 1] != '\\') {
+            s.push('\t');
+            i += 2;
+        } else {
+            s.push(chars[i]);
+            i += 1;
+        }
+    }
+    // /\\n/g -> " \n"
+    let s = s.replace("\\n", " \n");
+    // /([^\\]|^)\\n/gm -> "$1\n" (nothing is left to match after the line above)
+    // /\\\\t/gm -> "\\t", /\\\\n/gm -> "\\n"
+    s.replace("\\\\t", "\\t").replace("\\\\n", "\\n")
+}
+
+/// Collapse runs of spaces (`/ +/gm` -> " ").
+fn collapse_spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev = false;
+    for c in text.chars() {
+        if c == ' ' {
+            if !prev {
+                out.push(' ');
+            }
+            prev = true;
+        } else {
+            out.push(c);
+            prev = false;
+        }
+    }
+    out
+}
+
+/// `CustomTextModal.tsx`.
+#[component]
+fn CustomTextModal() -> impl IntoView {
+    use engine::custom_text::{CustomTextForm, FormMode};
+    let ui = use_context::<Ui>().unwrap();
+    let open = use_context::<CustomTextOpen>().unwrap().0;
+    let text = RwSignal::new(String::new());
+    let pipe = RwSignal::new(false);
+    let mode = RwSignal::new(FormMode::Simple);
+    let limit_word = RwSignal::new(String::new());
+    let limit_time = RwSignal::new(String::new());
+    let limit_section = RwSignal::new(String::new());
+    let file_ref: NodeRef<leptos::html::Input> = NodeRef::new();
+
+    // beforeShow: initState
+    Effect::new(move |_| {
+        if open.get() {
+            let f = controller::custom_text_form();
+            text.set(f.text);
+            pipe.set(f.pipe_delimiter);
+            mode.set(f.mode.unwrap_or(FormMode::Simple));
+            limit_word.set(f.limit_word);
+            limit_time.set(f.limit_time);
+            limit_section.set(f.limit_section);
+        }
+    });
+
+    let submit = move || {
+        let form = CustomTextForm {
+            text: text.get_untracked(),
+            mode: Some(mode.get_untracked()),
+            limit_word: limit_word.get_untracked(),
+            limit_time: limit_time.get_untracked(),
+            limit_section: limit_section.get_untracked(),
+            pipe_delimiter: pipe.get_untracked(),
+        };
+        if controller::apply_custom_text(form) {
+            open.set(false);
+        }
+    };
+    let limit_disabled = move || mode.get() == FormMode::Simple;
+
+    // handleDelimiterChange
+    let set_delimiter = move |new_pipe: bool| {
+        let current = pipe.get_untracked();
+        let mut t = text.get_untracked();
+        if current && !new_pipe {
+            t = t.split('|').collect::<Vec<_>>().join(" ");
+        } else if !current && new_pipe && !t.contains('|') {
+            t = t.split(' ').collect::<Vec<_>>().join("|");
+        }
+        t = t.replace("\n ", "\n");
+        text.set(t);
+        pipe.set(new_pipe);
+        if new_pipe && !limit_word.get_untracked().is_empty() {
+            limit_word.set(String::new());
+        }
+        if !new_pipe {
+            limit_section.set(String::new());
+            limit_word.set(String::new());
+        }
+    };
+
+    let group = |title: &'static str, icon: &'static str, sub: &'static str, children: AnyView| view! {
+        <div class="ctGroup">
+            <div class="ctGroupTitle"><i class=format!("{icon} fas fa-fw")></i>{title}</div>
+            <div class="ctGroupSub">{sub}</div>
+            {children}
+        </div>
+    };
+    let mode_button = move |label: &'static str, m: FormMode| view! {
+        <button type="button" class="button ctButton flex1" class:active=move || mode.get() == m on:click=move |_| mode.set(m)>{label}</button>
+    };
+    let tool = move |label: &'static str, f: fn(&str) -> String| view! {
+        <button type="button" class="button ctButton fullWidth" on:click=move |_| text.update(|t| *t = f(t))>{label}</button>
+    };
+    let not_ported = move |what: &'static str| move |_| ui.notify(format!("{what} is not ported yet"));
+
+    view! {
+        <Show when=move || open.get()>
+            <div id="CustomTextModal" class="modalWrapper ctWrapper" on:mousedown=(move |e: ev::MouseEvent| {
+                if e.target() == e.current_target() { open.set(false); }
+            })>
+                <div class="modal customTextModal" tabindex="-1" on:keydown=(move |e: web_sys::KeyboardEvent| {
+                    if e.key() == "Escape" { e.stop_propagation(); open.set(false); }
+                })>
+                    <form class="contents" on:submit=move |e: ev::SubmitEvent| { e.prevent_default(); submit(); }>
+                        <div class="separatorLine ctSeparator"></div>
+                        <div class="ctMain">
+                            <div class="ctTopButtons">
+                                <button type="button" class="button" on:click=not_ported("Saving custom texts")><i class="fa-save fas"></i>"save"</button>
+                                <button type="button" class="button" on:click=not_ported("Saved texts")><i class="fa-folder fas"></i>"saved texts"</button>
+                            </div>
+                            <div class="ctTextareaWrap">
+                                <textarea class="ctTextarea" placeholder="type or paste your custom text"
+                                    prop:value=move || text.get()
+                                    on:input=(move |e: ev::Event| text.set(event_target_value(&e)))
+                                    on:keydown=(move |e: web_sys::KeyboardEvent| {
+                                        // handleTextareaKeydown: ctrl/cmd + enter submits, tab inserts a tab
+                                        if e.key() == "Enter" && (e.ctrl_key() || e.meta_key()) {
+                                            e.prevent_default();
+                                            submit();
+                                        }
+                                    })
+                                ></textarea>
+                            </div>
+                            <button type="submit" class="button ctOk">"ok"</button>
+                        </div>
+                        <div class="ctSidebar">
+                            {group("Mode", "fa-cog", "Change the way words are generated.", view! {
+                                <div class="ctRow">
+                                    {mode_button("simple", FormMode::Simple)}
+                                    {mode_button("repeat", FormMode::Repeat)}
+                                    {mode_button("shuffle", FormMode::Shuffle)}
+                                    {mode_button("random", FormMode::Random)}
+                                </div>
+                            }.into_any())}
+                            {group("Limit", "fa-step-forward", "Control how many words to generate or for how long you want to type.", view! {
+                                <div class="ctRow ctLimit">
+                                    <input type="number" min="0" placeholder="words" class="input" class:hidden=move || pipe.get()
+                                        disabled=limit_disabled prop:value=move || limit_word.get()
+                                        on:input=move |e| { limit_word.set(event_target_value(&e)); limit_time.set(String::new()); limit_section.set(String::new()); }/>
+                                    <input type="number" min="0" placeholder="sections" class="input" class:hidden=move || !pipe.get()
+                                        disabled=limit_disabled prop:value=move || limit_section.get()
+                                        on:input=move |e| { limit_section.set(event_target_value(&e)); limit_word.set(String::new()); limit_time.set(String::new()); }/>
+                                    <span class="ctOr">"or"</span>
+                                    <input type="number" min="0" placeholder="time" class="input"
+                                        disabled=limit_disabled prop:value=move || limit_time.get()
+                                        on:input=move |e| { limit_time.set(event_target_value(&e)); limit_word.set(String::new()); limit_section.set(String::new()); }/>
+                                </div>
+                            }.into_any())}
+                            {group("Word delimiter", "fa-grip-lines-vertical", "Change how words are separated. Using the pipe delimiter allows you to randomize groups of words.", view! {
+                                <div class="ctRow">
+                                    <button type="button" class="button ctButton flex1" class:active=move || pipe.get() on:click=move |_| set_delimiter(true)>"pipe"</button>
+                                    <button type="button" class="button ctButton flex1" class:active=move || !pipe.get() on:click=move |_| set_delimiter(false)>"space"</button>
+                                </div>
+                            }.into_any())}
+                            <div class="separatorLine"></div>
+                            <div class="ctTools">
+                                <input type="file" class="hidden" accept=".txt" node_ref=file_ref on:change=move |e: ev::Event| {
+                                    use wasm_bindgen::JsCast;
+                                    let Some(input) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+                                    let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+                                    let promise = file.text();
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        if let Ok(v) = wasm_bindgen_futures::JsFuture::from(promise).await
+                                            && let Some(t) = v.as_string()
+                                        {
+                                            text.set(t);
+                                        }
+                                    });
+                                    input.set_value("");
+                                }/>
+                                <button type="button" class="button ctButton" on:click=move |_| if let Some(f) = file_ref.get_untracked() { f.click() }>
+                                    <i class="fa-file-import fas"></i>"open file"
+                                </button>
+                                <button type="button" class="button ctButton" on:click=not_ported("The words filter")><i class="fa-filter fas"></i>"words filter"</button>
+                                <button type="button" class="button ctButton" on:click=not_ported("The custom generator")><i class="fa-cogs fas"></i>"custom generator"</button>
+                            </div>
+                            {group("Remove zero-width characters", "fa-text-width", "Fully remove zero-width characters.",
+                                tool("apply", |t| t.chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')).collect()).into_any())}
+                            {group("Remove fancy typography", "fa-pen-fancy", "Standardises typography symbols (for example \u{201c} and \u{201d} become \")",
+                                tool("apply", clean_typography_symbols).into_any())}
+                            {group("Replace control characters", "fa-code", "Replace control characters (\\n becomes a new line and \\t becomes a tab)",
+                                tool("apply", replace_control_characters).into_any())}
+                            <div class="ctGroup">
+                                <div class="ctGroupTitle"><i class="fa-level-down-alt fas fa-fw fa-rotate-90"></i>"Replace new lines with spaces"</div>
+                                <div class="ctGroupSub">"Replace all new line characters with spaces. Can automatically add periods to the end of lines if you wish."</div>
+                                <div class="ctRow">
+                                    <button type="button" class="button ctButton flex1" on:click=move |_| text.update(|t| *t = collapse_spaces(&t.replace('\n', " ")))>"space"</button>
+                                    <button type="button" class="button ctButton flex1" on:click=move |_| text.update(|t| *t = collapse_spaces(&t.replace('\n', ". ").replace(".. ", ". ")))>"period + space"</button>
+                                </div>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn LiveStats() -> impl IntoView {
+    use engine::config::{LiveStyle, TimerColor, TimerStyle};
+    let ui = use_context::<Ui>().unwrap();
+    let cfg = ui.config;
+    let live = move || ui.live.get();
+    let color_class = move || match cfg.with(|c| c.timer_color) {
+        TimerColor::Main => "timerColorMain",
+        TimerColor::Sub => "timerColorSub",
+        TimerColor::Text => "timerColorText",
+        TimerColor::Black => "timerColorBlack",
+    };
+    let opacity = move || cfg.with(|c| c.timer_opacity.as_str().to_string());
+    let timer_style = move || cfg.with(|c| c.timer_style);
+    let shown = move |style: LiveStyle, which: fn(&engine::config::Config) -> LiveStyle| {
+        live().is_some() && cfg.with(|c| which(c) == style)
+    };
+    view! {
+        <div id="barTimer" class=color_class
+            style:opacity=move || if live().is_some() && timer_style() == TimerStyle::Bar && cfg.with(|c| c.mode != Mode::Zen) { opacity() } else { "0".to_string() }
+            style:width=move || live().map(|l| format!("{}vw", l.bar.0)).unwrap_or_else(|| "0vw".into())
+            style:transition-duration=move || live().map(|l| format!("{}ms", l.bar.1)).unwrap_or_default()
+            style:transition-timing-function=move || if live().is_some_and(|l| l.bar.2) { "linear" } else { "ease" }
+        ></div>
+        <div id="liveStatsTextTop" class=color_class style:opacity=opacity>
+            <div class="wrapper">
+                <Show when=move || live().is_some() && matches!(timer_style(), TimerStyle::Text | TimerStyle::FlashText)>
+                    <div>{move || live().map(|l| if l.flash_hidden { String::new() } else { l.timer }).unwrap_or_default()}</div>
+                </Show>
+            </div>
+        </div>
+        <div id="liveStatsMini" class=color_class style:opacity=opacity><div class="inner">
+            <Show when=move || live().is_some() && matches!(timer_style(), TimerStyle::Mini | TimerStyle::FlashMini)>
+                <div style:opacity=move || if live().is_some_and(|l| l.flash_hidden) { "0" } else { "1" }>
+                    {move || live().map(|l| l.timer).unwrap_or_default()}
+                </div>
+            </Show>
+            <Show when=move || shown(LiveStyle::Mini, |c| c.live_speed_style)><div>{move || live().map(|l| l.speed).unwrap_or_default()}</div></Show>
+            <Show when=move || shown(LiveStyle::Mini, |c| c.live_acc_style)><div>{move || live().map(|l| l.acc).unwrap_or_default()}</div></Show>
+            <Show when=move || shown(LiveStyle::Mini, |c| c.live_burst_style)><div>{move || live().map(|l| l.burst).unwrap_or_default()}</div></Show>
+        </div></div>
+        <div id="liveStatsTextBottom" class=color_class style:opacity=opacity>
+            <div class="wrapper">
+                <Show when=move || shown(LiveStyle::Text, |c| c.live_speed_style)><div>{move || live().map(|l| l.speed).unwrap_or_default()}</div></Show>
+                <Show when=move || shown(LiveStyle::Text, |c| c.live_acc_style)><div>{move || live().map(|l| l.acc).unwrap_or_default()}</div></Show>
+                <Show when=move || shown(LiveStyle::Text, |c| c.live_burst_style)><div>{move || live().map(|l| l.burst).unwrap_or_default()}</div></Show>
+            </div>
+        </div>
+    }
+}
+
+/// `components/core/CustomBackground.tsx`.
+#[component]
+fn CustomBackground() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let cfg = ui.config;
+    let loaded = ui.custom_background_loaded;
+    // a local file takes priority over the url; a memo, so only a new url
+    // (not any config change) resets `loaded`
+    let url_memo = Memo::new(move |_| ui.local_background.get().unwrap_or_else(|| cfg.with(|c| c.custom_background.clone())));
+    let url = move || url_memo.get();
+    Effect::new(move |_| {
+        url_memo.track();
+        loaded.set(false);
+    });
+    let style = move || {
+        cfg.with(|c| {
+            let [blur, brightness, saturate, opacity] = c.custom_background_filter;
+            let n = engine::format::js_number_to_string;
+            let mut filters = Vec::new();
+            if blur != 0.0 { filters.push(format!("blur({}rem)", n(blur))); }
+            if brightness != 1.0 { filters.push(format!("brightness({})", n(brightness))); }
+            if saturate != 1.0 { filters.push(format!("saturate({})", n(saturate))); }
+            if opacity != 1.0 { filters.push(format!("opacity({})", n(opacity))); }
+            let fit = match c.custom_background_size {
+                engine::config::CustomBackgroundSize::Max => String::new(),
+                s => format!("object-fit:{};", s.as_str()),
+            };
+            format!(
+                "filter:{};width:calc(100% + {}rem);height:calc(100% + {}rem);transform:scale({});top:-{}rem;{fit}",
+                filters.join(" "),
+                n(blur * 8.0),
+                n(blur * 8.0),
+                n(1.0 + blur / 100.0),
+                n(blur * 4.0)
+            )
+        })
+    };
+    view! {
+        <div class="customBackground">
+            <Show when=move || !url().is_empty()>
+                <img src=url alt="" class:hidden=move || !loaded.get() style=style
+                    on:load=move |_| loaded.set(true)
+                    on:error=move |_| {
+                        loaded.set(false);
+                        ui.notify("Custom background link is either temporarily unavailable or expired. Please make sure the URL is correct or change it".into());
+                    }/>
+            </Show>
+        </div>
+    }
+}
