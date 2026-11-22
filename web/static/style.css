@@ -1153,7 +1153,8 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 
 /* words history (ResultWordsHistory.tsx, result-words.ts) -------------- */
 
-#result #resultWordsHistory {
+#result #resultWordsHistory,
+#result #resultReplay {
   grid-column: 1 / -1;
   color: var(--sub-color);
   position: relative;
@@ -2082,3 +2083,144 @@ a {
   .mcGroup { display: grid; gap: 0.5rem; }
   .separatorLine { height: 0.25rem; width: 100%; border-radius: var(--roundness); background: var(--sub-alt-color); }
 }
+
+/* test.scss: tape mode */
+#words.tape {
+  display: block;
+  white-space: nowrap;
+  .word {
+    margin: 0.25em 0.6em 0.25em 0;
+    display: inline-block;
+    vertical-align: top;
+  }
+}
+/* a nowrap tape must not widen its grid track */
+#typingTest, #wordsWrapper { min-width: 0; }
+.pageTest #wordsWrapper.tape {
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0) 1%, rgb(0, 0, 0) 10%, rgb(0, 0, 0) 90%, rgba(0, 0, 0, 0) 99%);
+}
+
+/* ResultReplay.tsx */
+#result #resultReplay {
+  #replayStats { margin: 0 0 0 0.5em; display: inline-block; color: var(--main-color); white-space: pre; }
+  #replayWords { cursor: pointer; user-select: none; }
+}
+
+/* TestResult.tsx Watermark: col-span-full flex flex-wrap justify-end gap-x-[1em] text-[1.25rem] text-sub */
+#result .watermark {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: 1em;
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+  color: var(--sub-color);
+}
+
+/* ResultWordsHistory.tsx heatmap */
+#result #resultWordsHistory {
+  .word.heat letter { color: inherit; border-bottom-color: currentColor; }
+  .heatmapLegend { margin-left: 0.5rem; display: inline-grid; width: min-content; grid-template-columns: auto auto auto; gap: 1rem; font-size: 0.75rem; color: var(--sub-color); }
+  .heatmapSteps { display: grid; grid-template-columns: repeat(5, 1fr); }
+  .heatmapStep {
+    display: grid;
+    height: 1rem;
+    place-content: center;
+    padding: 0.1rem 0.5rem;
+    line-height: 0.75rem;
+    white-space: nowrap;
+    color: var(--bg-color);
+    &:first-child { border-radius: var(--roundness) 0 0 var(--roundness); }
+    &:last-child { border-radius: 0 var(--roundness) var(--roundness) 0; }
+  }
+}
+
+/* ShareTestSettings.tsx + ui/form/Checkbox.tsx */
+.modal.shareModal, .modal.ctToolModal {
+  .checkboxRow { display: flex; cursor: pointer; align-items: flex-start; gap: 0.5em; user-select: none; }
+  .checkboxRow.indent { margin-left: 2rem; }
+  .checkboxRow.disabledRow { pointer-events: none; opacity: 0.33; }
+  .checkboxBox {
+    position: relative;
+    display: grid;
+    height: 1.25em;
+    width: 1.25em;
+    flex-shrink: 0;
+    place-items: center;
+    border-radius: calc(var(--roundness) / 2);
+    background: var(--sub-alt-color);
+    transition: background 0.25s;
+    i { font-size: 0.75em; color: transparent; transition: color 0.125s; }
+    i.checked { color: var(--main-color); }
+  }
+  .checkboxRow:hover .checkboxBox i { color: var(--bg-color); }
+  .checkboxRow:hover .checkboxBox i.checked { color: var(--text-color); }
+  .checkboxSub { font-size: 0.75em; line-height: calc(1 / 0.75); color: var(--sub-color); }
+  .shareUrl { min-height: 5rem; resize: vertical; }
+  .shareWarning { display: flex; place-items: center; gap: 0.5rem; font-size: 0.75rem; line-height: 1rem; color: var(--error-color); }
+}
+#notifications .notification .inner > div:last-child { white-space: pre-line; }
+
+/* CustomTextModal.tsx long text overlay */
+.ctLongWarning {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  cursor: pointer;
+  place-items: center;
+  border-radius: var(--roundness);
+  background: var(--sub-alt-color);
+  text-align: center;
+  .ctLongWarningTitle { font-size: 1.25em; margin: 0; }
+  .ctLongWarningSub { margin: 1rem 0 0; font-size: 0.75em; color: var(--sub-color); }
+}
+
+/* SaveCustomTextModal, SavedTextsModal, WordFilterModal, CustomGeneratorModal */
+.modal.ctToolModal {
+  display: grid;
+  .separatorLine { height: 0.25rem; width: 100%; border-radius: var(--roundness); background: var(--sub-alt-color); }
+  .ctToolForm { display: grid; gap: 1rem; border: none; margin: 0; padding: 0; min-width: 0; }
+  .textXsSub { font-size: 0.75rem; line-height: 1rem; color: var(--sub-color); }
+  .textSub { color: var(--sub-color); }
+  .labeledField { display: grid; gap: 0.25rem; }
+  .labeledFieldLabel { font-size: 0.75rem; line-height: 1rem; color: var(--sub-color); }
+  .fieldWithError { display: grid; gap: 0.25rem; }
+  .fieldError { font-size: 0.75rem; line-height: 1rem; color: var(--error-color); }
+  .ctToolButtons { display: grid; gap: 0.5rem; }
+  input.input, textarea { width: 100%; }
+}
+.modal.ctToolModal.saveCustomTextModal { max-width: 24rem; }
+.modal.ctToolModal.savedTextsModal {
+  max-width: 500px;
+  .savedTextList { display: grid; gap: 0.5rem; }
+  .savedTextRow { display: flex; align-items: center; gap: 0.5rem; }
+  .savedTextName { flex: 1; }
+  .savedTextsLongTitle { font-size: 1.5rem; line-height: 2rem; color: var(--sub-color); }
+  .savedTextsWarning { font-size: 0.75em; color: var(--error-color); }
+}
+.modal.ctToolModal.wordFilterModal {
+  max-width: 800px;
+  .wfColumns { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+  .wfColumn { align-self: start; }
+  .wfLengths { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .wfSeparatorV { display: none; }
+  .wfSeparatorH { display: block; }
+  .wfPreview { text-align: center; font-size: 0.75rem; line-height: 1rem; color: var(--sub-color); }
+}
+@media (min-width: 768px) {
+  .modal.ctToolModal.wordFilterModal {
+    .wfColumns { grid-template-columns: 1fr auto 1fr; }
+    .wfSeparatorV { display: block; width: 0.25rem; height: auto; }
+    .wfSeparatorH { display: none; }
+  }
+}
+.modal.ctToolModal.customGeneratorModal {
+  max-width: 600px;
+  .cgPresetRow { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; }
+  .cgCharacterSet { min-height: 6.25rem; padding: 0.5rem; color: var(--text-color); resize: vertical; }
+  .cgLengths { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+}
+@media (min-width: 640px) { .modal.ctToolModal.customGeneratorModal .cgLengths { grid-template-columns: 1fr 1fr; } }
+.ctSidebar.ctDisabled { pointer-events: none; opacity: 0.5; user-select: none; }

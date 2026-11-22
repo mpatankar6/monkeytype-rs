@@ -6,11 +6,13 @@
 pub mod events;
 pub mod hangul;
 pub mod js;
+pub mod lz;
 pub mod numbers;
 pub mod strings;
 pub mod result;
 pub mod direction;
 pub mod random;
+pub mod replay;
 pub mod search;
 pub mod text;
 pub mod words;

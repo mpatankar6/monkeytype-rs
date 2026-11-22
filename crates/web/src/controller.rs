@@ -159,6 +159,10 @@ pub struct Controller {
     today_seconds: f64,
     /// `getLastEventLog()`.
     last_event_log: Option<engine::events::types::EventLog>,
+    /// `replay.ts` module state and its pending timeouts.
+    replay: engine::replay::Replay,
+    replay_timeouts: Vec<i32>,
+    replay_state: &'static str,
     /// `practise-words.ts` module state.
     practise: engine::practise_words::PractiseWords,
     languages: HashMap<String, LanguageObject>,
@@ -288,6 +292,9 @@ pub fn boot(ui: Ui) {
             today_seconds: 0.0,
             last_event_log: None,
             practise: engine::practise_words::PractiseWords::new(),
+            replay: Default::default(),
+            replay_timeouts: Vec::new(),
+            replay_state: "start",
             languages: HashMap::new(),
             timer_handle: None,
             first_rendered: 0,
@@ -303,6 +310,7 @@ pub fn boot(ui: Ui) {
             ui,
         })
     });
+    apply_url_actions();
     restart(RestartOptions::default());
     load_layout();
     // a direct load of /settings: open it once the first test is ready
@@ -558,6 +566,7 @@ pub fn reset_settings() {
 
 /// `restartTest()`.
 pub fn restart(opts: RestartOptions) {
+    reset_replay();
     // restartTest: leaving a practice test reverts to the previous settings
     with(|c| {
         let before = c.practise.before.clone();
@@ -896,7 +905,7 @@ impl Controller {
             return;
         };
         let letters = word.get_elements_by_tag_name("letter");
-        let wl = word.offset_left() as f64;
+        let wl = self.word_left(wi as usize, &word);
         let wt = word.offset_top() as f64;
         let font_px = font_size_px();
         let li = li.max(0) as u32;
@@ -995,8 +1004,17 @@ impl Controller {
                 })
                 .unwrap_or(0.0);
             let line = word.offset_height() as f64 + margin;
-            let lines = if self.session.config.mode == Mode::Zen { 2.0 } else { 3.0 };
-            self.ui.wrapper_height.set(Some(line * lines));
+            let tape = self.session.config.tape_mode != TapeMode::Off;
+            let height = if self.session.config.mode == Mode::Zen {
+                line * 2.0
+            } else if tape && !self.session.words_have_newline {
+                // updateWordsWrapperHeight: #words' own height in tape mode
+                // (it includes the room indicate typos "below" needs)
+                by_id::<HtmlElement>("words").map(|w| w.offset_height() as f64).unwrap_or(line)
+            } else {
+                line * 3.0
+            };
+            self.ui.wrapper_height.set(Some(height));
         }
 
         let timed = self.session.config.mode == Mode::Time;
@@ -1036,8 +1054,71 @@ impl Controller {
             }
         }
         self.laid_out_active = Some((index, top));
+        if self.session.config.tape_mode != TapeMode::Off {
+            self.scroll_tape(&word);
+        } else if self.ui.tape_margin.get_untracked().is_some() {
+            self.ui.tape_margin.set(None);
+        }
         self.position_caret(&word);
         self.position_pace_caret();
+    }
+
+    /// Where word `index` starts inside `#words` in tape mode: the outer
+    /// widths of the rendered words before it.
+    fn tape_word_x(&self, index: usize) -> f64 {
+        let margin_right = active_word_el()
+            .and_then(|w| window().get_computed_style(&w).ok().flatten())
+            .and_then(|s| s.get_property_value("margin-right").ok())
+            .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
+            .unwrap_or(0.0);
+        (self.first_rendered..index)
+            .filter_map(word_el)
+            .map(|w| w.offset_width() as f64 + margin_right)
+            .sum()
+    }
+
+    /// `scrollTape()` from `words-layout.ts`: keep the active word (letter
+    /// mode: the next letter) at the tape margin by moving `#words`.
+    fn scroll_tape(&mut self, word: &HtmlElement) {
+        use engine::config::TapeMode;
+        let Some(wrapper) = by_id::<HtmlElement>("wordsWrapper") else { return };
+        let cfg = &self.session.config;
+        let before_active = self.tape_word_x(self.session.active_word_index);
+        let mut current_word_width = 0.0;
+        let input_len = self.session.current_input().chars().count();
+        if cfg.tape_mode == TapeMode::Letter && input_len > 0 {
+            let letters = word.get_elements_by_tag_name("letter");
+            let mut last_positive = 0.0;
+            for i in 0..input_len as u32 {
+                let Some(l) = letters.item(i) else { continue };
+                if (cfg.blind_mode || cfg.hide_extra_letters) && l.class_list().contains("extra") {
+                    continue;
+                }
+                let w = l.unchecked_ref::<HtmlElement>().offset_width() as f64;
+                current_word_width += w;
+                if w > 0.0 {
+                    last_positive = w;
+                }
+            }
+            // a zero width current letter: stop at the previous visible one
+            if letters.item(input_len as u32).is_some_and(|l| l.unchecked_ref::<HtmlElement>().offset_width() == 0) {
+                current_word_width -= last_positive;
+            }
+        }
+        let tape_margin_px = wrapper.offset_width() as f64 * (cfg.tape_margin as f64 / 100.0);
+        let new_margin = tape_margin_px - (before_active + current_word_width);
+        let first = self.ui.tape_margin.get_untracked().is_none();
+        let duration = if cfg.smooth_line_scroll && !first { 125 } else { 0 };
+        self.ui.tape_margin.set(Some((new_margin, duration)));
+    }
+
+    /// A word's left edge in the words wrapper once the tape has scrolled
+    /// (its rendered `offsetLeft` may still be animating).
+    fn word_left(&self, index: usize, el: &HtmlElement) -> f64 {
+        match self.ui.tape_margin.get_untracked() {
+            Some((margin, _)) if self.session.config.tape_mode != TapeMode::Off => margin + self.tape_word_x(index),
+            _ => el.offset_left() as f64,
+        }
     }
 
     /// `Caret.goTo` / `getTargetPositionAndWidth` from `elements/caret.ts`.
@@ -1051,7 +1132,7 @@ impl Controller {
                 + self.session.composition_data.chars().count()
         };
         let font_px = font_size_px();
-        let wl = word.offset_left() as f64;
+        let wl = self.word_left(self.session.active_word_index, word);
         let wt = word.offset_top() as f64;
         let style = self.session.config.caret_style;
         let full_width = matches!(style, CaretStyle::Block | CaretStyle::Outline | CaretStyle::Underline);
@@ -1106,6 +1187,7 @@ impl Controller {
         let pace_repeat = self.session.is_pace_repeat;
         self.pace.set_last_test_wpm(outcome.result.wpm, pace_repeat);
         let mut vm = ResultVm::from_outcome(&outcome, &self.session.config, fmt);
+        update_long_text_progress(self, &outcome.event_log);
         // TodayTracker.addSeconds(testDuration - afkDuration) / getString()
         self.today_seconds += outcome.result.test_duration - outcome.result.afk_duration as f64;
         vm.time_today = format!(
@@ -1120,11 +1202,12 @@ impl Controller {
             )
         );
         let ct = &self.session.custom_text;
-        vm.history = engine::words_history::build_words_history(&outcome.event_log, ct.limit_mode, ct.limit_value, perf_now())
-            .iter()
+        let history: Vec<_> = engine::words_history::build_words_history(&outcome.event_log, ct.limit_mode, ct.limit_value, perf_now())
+            .into_iter()
             .filter(|w| !w.letters.is_empty())
-            .map(|w| history_word_html(w, fmt))
             .collect();
+        vm.history = history.iter().map(|w| history_word_html(w, fmt)).collect();
+        vm.history_bursts = history.iter().map(|w| w.burst).collect();
         self.last_event_log = Some(outcome.event_log.clone());
         self.ui.result.set(Some(vm));
         self.ui.page.set(Page::Result);
@@ -1651,4 +1734,511 @@ pub fn apply_quote(id: i64) {
         c.ui.config.set(c.session.config.clone());
     });
     restart(RestartOptions::default());
+}
+
+impl Controller {
+    fn push_replay(&self, stats: Option<String>) {
+        let stats = stats.or_else(|| self.ui.replay.with_untracked(|r| r.as_ref().map(|r| r.stats.clone()))).unwrap_or_default();
+        self.ui.replay.set(Some(crate::view_model::ReplayVm {
+            play_state: self.replay_state,
+            words: self.replay.words.clone(),
+            stats,
+        }));
+    }
+
+    /// `pauseReplay`.
+    fn pause_replay(&mut self) {
+        for h in self.replay_timeouts.drain(..) {
+            window().clear_timeout_with_handle(h);
+        }
+        self.replay.target_cur_pos = self.replay.cur_pos;
+        self.replay.target_word_pos = self.replay.word_pos;
+        if self.replay_state == "playing" {
+            self.replay_state = "paused";
+        }
+    }
+}
+
+/// `toggleReplayDisplay`.
+pub fn toggle_replay() {
+    with(|c| {
+        if c.ui.replay.with_untracked(Option::is_none) {
+            let Some(log) = c.last_event_log.as_ref() else { return };
+            c.replay = engine::replay::Replay::from_log(log);
+            c.replay_state = "start";
+            c.replay.initialize_prompt();
+            let (_, time) = c.replay.load_old();
+            let stats = c.replay.stats(time);
+            c.push_replay(Some(stats));
+        } else {
+            if c.replay_state == "playing" {
+                c.pause_replay();
+            }
+            c.ui.replay.set(None);
+        }
+    });
+}
+
+/// `resetReplay`.
+fn reset_replay() {
+    with(|c| {
+        c.pause_replay();
+        c.replay_state = "start";
+        c.ui.replay.set(None);
+    });
+}
+
+/// `playSound(error)` in replay.ts.
+fn replay_sound(cfg: &Config, error: bool) {
+    if error && cfg.play_sound_on_error != engine::config::PlaySoundOnError::Off {
+        crate::sound::play_error(cfg.play_sound_on_error, cfg.sound_volume);
+    } else {
+        crate::sound::play_click(cfg.play_sound_on_click, cfg.sound_volume);
+    }
+}
+
+/// `togglePlayback`.
+pub fn toggle_replay_playback() {
+    let playing = with(|c| c.replay_state == "playing").unwrap_or(false);
+    if playing {
+        with(|c| {
+            c.pause_replay();
+            c.push_replay(None);
+        });
+    } else {
+        play_replay();
+    }
+}
+
+/// `playReplay`.
+fn play_replay() {
+    with(|c| {
+        c.replay.cur_pos = 0;
+        c.replay.word_pos = 0;
+        c.replay_state = "playing";
+        c.replay.initialize_prompt();
+        let (start, _) = c.replay.load_old();
+        let Some(last_time) = c.replay.actions.get(start).map(|a| a.time) else { return };
+        let end_time = c.replay.actions.last().map(|a| a.time).unwrap_or(last_time);
+        let mut handles = Vec::new();
+        let mut sw = engine::js::math_round(last_time / 1000.0) as i64;
+        let sw_end = engine::js::math_round(end_time / 1000.0) as i64;
+        while sw <= sw_end {
+            let t = sw as u32;
+            handles.push(set_timeout(t as f64 * 1000.0 - last_time, move || {
+                with(|c| {
+                    let stats = c.replay.stats(t);
+                    c.push_replay(Some(stats));
+                });
+            }));
+            sw += 1;
+        }
+        for (i, item) in c.replay.actions.clone().into_iter().enumerate().skip(start) {
+            let _ = i;
+            handles.push(set_timeout(item.time - last_time, move || {
+                with(|c| {
+                    if c.replay.words.get(c.replay.word_pos).is_some() {
+                        let error = c.replay.apply(&item.action);
+                        replay_sound(&c.session.config, error);
+                    }
+                    c.push_replay(None);
+                });
+            }));
+        }
+        handles.push(set_timeout(end_time - last_time, || {
+            with(|c| {
+                c.replay.target_cur_pos = 0;
+                c.replay.target_word_pos = 0;
+                c.replay_state = "start";
+                c.push_replay(None);
+            });
+        }));
+        c.replay_timeouts = handles;
+        c.push_replay(None);
+    });
+}
+
+/// `jumpToLetter(wordIndex, letterIndex)`.
+pub fn replay_jump_to(word_index: usize, letter_index: usize) {
+    with(|c| {
+        c.pause_replay();
+        c.replay.target_word_pos = word_index;
+        c.replay.target_cur_pos = letter_index;
+        c.replay.initialize_prompt();
+        let (_, time) = c.replay.load_old();
+        let stats = c.replay.stats(time);
+        c.push_replay(Some(stats));
+    });
+}
+
+/// `captureResult` then copy (`captureAndCopyToClipboard`) or download
+/// (`captureAndDownload`).
+pub fn screenshot_result(download: bool) {
+    let Some(ui) = with(|c| {
+        // prepare(): pause the replay, enter screenshot mode
+        if c.replay_state == "playing" {
+            c.pause_replay();
+            c.push_replay(None);
+        }
+        c.ui
+    }) else { return };
+    ui.screenshotting.set(true);
+    wasm_bindgen_futures::spawn_local(async move {
+        next_frame().await;
+        let _ = window().scroll_to_with_x_and_y(0.0, 0.0);
+        next_frame().await;
+        let blob = match by_id::<HtmlElement>("resultScreenshotTarget") {
+            Some(target) => crate::screenshot::capture(&target, 32.0).await,
+            None => Err("Screenshot target element not found".into()),
+        };
+        ui.screenshotting.set(false);
+        let blob = match blob {
+            Ok(b) => b,
+            Err(e) => {
+                ui.notify_error(e);
+                return;
+            }
+        };
+        if download {
+            let stamp: String = String::from(js_sys::Date::new_0().to_iso_string()).replace([':', '.'], "-");
+            match crate::screenshot::download(&blob, &format!("monkeytype-result-{stamp}.png")) {
+                Ok(()) => ui.notify("Screenshot download started".into()),
+                Err(_) => ui.notify_error("Failed to download screenshot".into()),
+            }
+        } else {
+            match crate::screenshot::copy_to_clipboard(&blob).await {
+                Ok(()) => ui.notify("Copied screenshot to clipboard".into()),
+                Err(e) => ui.notify(e),
+            }
+        }
+    });
+}
+
+/// ShareTestSettings: the current mode2 (`getMode2(config, currentQuote)`)
+/// and custom text.
+pub fn share_context() -> (String, engine::words::data::CustomTextSettings) {
+    with(|c| {
+        let quote_id = c.session.generator.current_quote.as_ref().map(|q| q.id);
+        (c.session.config.mode2(quote_id), c.session.custom_text.clone())
+    })
+    .unwrap_or_default()
+}
+
+/// `buildTestSettingsLink(settings)`: `null` for a setting left out.
+pub fn build_share_link(values: [Option<serde_json::Value>; 8]) -> String {
+    let json = serde_json::Value::Array(values.into_iter().map(|v| v.unwrap_or(serde_json::Value::Null)).collect()).to_string();
+    let origin = window().location().origin().unwrap_or_default();
+    format!("{origin}?testSettings={}", engine::lz::compress_to_uri(&json))
+}
+
+/// The `?testSettings=` url action (`url-actions/actions/test-settings.ts`):
+/// apply the shared settings without saving them, then drop the param.
+fn apply_url_actions() {
+    let search = window().location().search().unwrap_or_default();
+    // getRawParams: split at the first "=", keep "+"
+    let Some(raw) = search.trim_start_matches('?').split('&').find_map(|pair| pair.strip_prefix("testSettings=")) else { return };
+    let value = String::from(js_sys::decode_uri_component(raw).unwrap_or_else(|_| raw.into()));
+    let parsed = engine::lz::decompress_from_uri(&value).and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok());
+    let Some(t) = parsed.filter(|t| t.len() == 8) else {
+        with(|c| c.ui.notify_error("Failed to load test settings from URL".into()));
+        return;
+    };
+    use serde_json::Value;
+    with(|c| {
+        let cfg = &mut c.session.config;
+        let mut applied: Vec<String> = Vec::new();
+        if let Some(mode) = t[0].as_str().and_then(|m| serde_json::from_value::<Mode>(Value::String(m.into())).ok()) {
+            cfg.set_with_overrides("mode", |cfg| cfg.mode = mode);
+            applied.push(format!("mode: {}", t[0].as_str().unwrap_or_default()));
+        }
+        if let Some(mode2) = t[1].as_str() {
+            let n = mode2.parse::<i64>().unwrap_or(0);
+            match cfg.mode {
+                Mode::Time => cfg.time = n.max(0) as u32,
+                Mode::Words => cfg.words = n.max(0) as u32,
+                Mode::Quote => {
+                    cfg.quote_length = vec![-2];
+                    c.session.selected_quote_id = n;
+                }
+                _ => {}
+            }
+            applied.push(format!("mode2: {mode2}"));
+        }
+        if !t[2].is_null() {
+            let mut ct = c.session.custom_text.clone();
+            if let Some(text) = t[2].get("text").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()) {
+                ct.set_text(text);
+            }
+            if let Some(mode) = t[2].get("mode").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                ct.set_mode(mode);
+            } else {
+                ct.set_mode(engine::words::data::CustomTextMode::Repeat);
+            }
+            if let Some(limit) = t[2].get("limit") {
+                if let Some(m) = limit.get("mode").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                    ct.limit_mode = m;
+                }
+                if let Some(v) = limit.get("value").and_then(Value::as_u64) {
+                    ct.limit_value = v as u32;
+                }
+            }
+            if let Some(p) = t[2].get("pipeDelimiter").and_then(Value::as_bool) {
+                ct.pipe_delimiter = p;
+            }
+            c.session.custom_text = ct;
+            applied.push("custom text settings".into());
+        }
+        let cfg = &mut c.session.config;
+        if let Some(p) = t[3].as_bool() {
+            cfg.punctuation = p;
+            applied.push(format!("punctuation: {}", if p { "on" } else { "off" }));
+        }
+        if let Some(n) = t[4].as_bool() {
+            cfg.numbers = n;
+            applied.push(format!("numbers: {}", if n { "on" } else { "off" }));
+        }
+        if let Some(l) = t[5].as_str() {
+            cfg.language = l.to_string();
+            applied.push(format!("language: {l}"));
+        }
+        if let Some(d) = t[6].as_str().and_then(|d| serde_json::from_value(Value::String(d.into())).ok()) {
+            cfg.difficulty = d;
+            applied.push(format!("difficulty: {}", t[6].as_str().unwrap_or_default()));
+        }
+        // funbox: an array, or a legacy "#" separated string
+        let funbox: Option<Vec<String>> = match &t[7] {
+            Value::Array(a) => Some(a.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+            Value::String(s) => Some(s.split('#').map(String::from).collect()),
+            _ => None,
+        };
+        if let Some(f) = funbox {
+            applied.push(format!("funbox: {}", f.join(", ")));
+            cfg.funbox = f;
+        }
+        c.ui.config.set(c.session.config.clone());
+        if !applied.is_empty() {
+            c.ui.notify(format!("Settings applied from URL:\n\n{}", applied.join("\n")));
+        }
+    });
+    // drop the param from the url
+    if let Ok(history) = window().history() {
+        let path = window().location().pathname().unwrap_or_else(|_| "/".into());
+        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+    }
+}
+
+// ---- saved custom texts (`custom-text.ts`: localStorage "customText" / "customTextLong") ----
+
+/// One saved custom text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedText {
+    pub text: String,
+    pub is_pipe_delimiter: bool,
+    pub progress: Option<f64>,
+}
+
+fn saved_key(long: bool) -> &'static str {
+    if long { "customTextLong" } else { "customText" }
+}
+
+/// `getLocalStorage()` / `getLocalStorageLong()`, with `migrateCustomText`.
+fn saved_texts_load(long: bool) -> Vec<(String, SavedText)> {
+    let Some(raw) = local_storage().and_then(|s| s.get_item(saved_key(long)).ok().flatten()) else { return Vec::new() };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) else { return Vec::new() };
+    map.into_iter()
+        .filter_map(|(name, entry)| match entry {
+            serde_json::Value::String(text) => Some((name, SavedText { text, ..Default::default() })),
+            serde_json::Value::Object(o) => {
+                let text = o.get("text")?.as_str()?.to_string();
+                Some((
+                    name,
+                    SavedText {
+                        text,
+                        is_pipe_delimiter: o.get("isPipeDelimiter").and_then(|v| v.as_bool()) == Some(true),
+                        progress: o.get("progress").and_then(|v| v.as_f64()),
+                    },
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn saved_texts_store(long: bool, texts: &[(String, SavedText)]) -> bool {
+    let mut map = serde_json::Map::new();
+    for (name, t) in texts {
+        let mut o = serde_json::Map::new();
+        o.insert("text".into(), t.text.clone().into());
+        if let Some(p) = t.progress {
+            // a JS number: integers have no ".0"
+            let v = if p.fract() == 0.0 && p.abs() < 9e15 { serde_json::json!(p as i64) } else { serde_json::json!(p) };
+            o.insert("progress".into(), v);
+        }
+        o.insert("isPipeDelimiter".into(), t.is_pipe_delimiter.into());
+        map.insert(name.clone(), serde_json::Value::Object(o));
+    }
+    local_storage().is_some_and(|s| s.set_item(saved_key(long), &serde_json::Value::Object(map).to_string()).is_ok())
+}
+
+/// `getCustomTextNames(long)`.
+pub fn saved_text_names(long: bool) -> Vec<String> {
+    saved_texts_load(long).into_iter().map(|(n, _)| n).collect()
+}
+
+pub fn saved_text(name: &str, long: bool) -> Option<SavedText> {
+    saved_texts_load(long).into_iter().find(|(n, _)| n == name).map(|(_, t)| t)
+}
+
+/// `getCustomText(name, long)`: split by "|" or / +/.
+pub fn saved_text_words(name: &str, long: bool) -> Vec<String> {
+    let Some(t) = saved_text(name, long) else { return Vec::new() };
+    if t.is_pipe_delimiter {
+        t.text.split('|').map(str::to_string).collect()
+    } else {
+        js_split_spaces(&t.text)
+    }
+}
+
+/// `"a  b".split(/ +/)`: keeps leading/trailing empty strings like JS.
+fn js_split_spaces(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_spaces = false;
+    for c in s.chars() {
+        if c == ' ' {
+            if !in_spaces {
+                out.push(std::mem::take(&mut cur));
+                in_spaces = true;
+            }
+        } else {
+            in_spaces = false;
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// `setCustomText(name, words, long, isPipeDelimiter)`.
+pub fn saved_text_save(name: &str, words: &[String], long: bool, is_pipe_delimiter: bool) -> bool {
+    let mut texts = saved_texts_load(long);
+    let entry = SavedText {
+        text: words.join(if is_pipe_delimiter { "|" } else { " " }),
+        is_pipe_delimiter,
+        progress: long.then_some(0.0),
+    };
+    match texts.iter_mut().find(|(n, _)| n == name) {
+        Some((_, t)) => *t = entry,
+        None => texts.push((name.to_string(), entry)),
+    }
+    saved_texts_store(long, &texts)
+}
+
+/// `deleteCustomText(name, long)`.
+pub fn saved_text_delete(name: &str, long: bool) {
+    let mut texts = saved_texts_load(long);
+    texts.retain(|(n, _)| n != name);
+    saved_texts_store(long, &texts);
+}
+
+/// `getCustomTextLongProgress(name)`.
+pub fn saved_text_progress(name: &str) -> usize {
+    saved_text(name, true).and_then(|t| t.progress).unwrap_or(0.0).max(0.0) as usize
+}
+
+/// `setCustomTextLongProgress(name, progress)`.
+pub fn saved_text_set_progress(name: &str, progress: usize) {
+    let mut texts = saved_texts_load(true);
+    if let Some((_, t)) = texts.iter_mut().find(|(n, _)| n == name) {
+        t.progress = Some(progress as f64);
+        saved_texts_store(true, &texts);
+    }
+}
+
+/// `setCustomTextIndicator(...)`.
+pub fn set_custom_text_indicator(indicator: Option<(String, bool)>) {
+    with(|c| {
+        c.session.custom_text_is_long = indicator.as_ref().is_some_and(|(_, long)| *long);
+        c.ui.custom_text_indicator.set(indicator);
+    });
+}
+
+/// `CustomText.setText(words)`: also sets the limit value to the word count.
+fn set_custom_text_words(c: &mut Controller, words: Vec<String>) {
+    c.session.custom_text.limit_value = words.len() as u32;
+    c.session.custom_text.text = words;
+    save_custom_text(&c.session.custom_text);
+}
+
+/// SavedTextsModal `handleResetProgress`.
+pub fn reset_long_text_progress(name: &str) {
+    saved_text_set_progress(name, 0);
+    let words = saved_text_words(name, true);
+    let pipe = saved_text(name, true).is_some_and(|t| t.is_pipe_delimiter);
+    with(|c| {
+        c.session.custom_text.pipe_delimiter = pipe;
+        set_custom_text_words(c, words);
+    });
+}
+
+/// `finish()`: update a loaded long custom text's progress.
+fn update_long_text_progress(c: &mut Controller, log: &engine::events::types::EventLog) {
+    let Some((name, true)) = c.ui.custom_text_indicator.get_untracked() else { return };
+    if c.session.config.mode != Mode::Custom || name.is_empty() {
+        return;
+    }
+    let history = engine::events::stats::get_input_history(log);
+    if c.session.bailed_out || history.len() < c.session.words.len() {
+        let mut history_length = history.len();
+        let last_len = history_length.checked_sub(1).and_then(|i| history.get(i)).map(|w| w.encode_utf16().count()).unwrap_or(0);
+        let display_len = history_length
+            .checked_sub(1)
+            .and_then(|i| c.session.words.get(i))
+            .map(|w| w.display.encode_utf16().count())
+            .unwrap_or(0);
+        if last_len < display_len {
+            history_length = history_length.saturating_sub(1);
+        }
+        let progress = saved_text_progress(&name) + history_length;
+        saved_text_set_progress(&name, progress);
+        c.ui.notify("Long custom text progress saved".into());
+        let words: Vec<String> = saved_text_words(&name, true).into_iter().skip(progress).collect();
+        set_custom_text_words(c, words);
+    } else {
+        saved_text_set_progress(&name, 0);
+        let words = saved_text_words(&name, true);
+        set_custom_text_words(c, words);
+        c.ui.notify("Long custom text completed".into());
+    }
+}
+
+/// SavedTextsModal `handleDownload`.
+pub fn download_text(filename: &str, text: &str) -> bool {
+    let parts = js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(text));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("text/plain");
+    web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts)
+        .ok()
+        .is_some_and(|b| crate::screenshot::download(&b, filename).is_ok())
+}
+
+/// The language's word list (for the words filter).
+pub async fn language_words(language: &str) -> Option<Vec<String>> {
+    let text = fetch_text(&format!("languages/{language}.json")).await.ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(v.get("words")?.as_array()?.iter().filter_map(|w| w.as_str().map(str::to_string)).collect())
+}
+
+/// The layout file (for the words filter presets).
+pub async fn layout_rows(layout: &str) -> Option<[Vec<String>; 3]> {
+    let text = fetch_text(&format!("layouts/{layout}.json")).await.ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let keys = v.get("keys")?;
+    let row = |r: &str| -> Vec<String> {
+        keys.get(r)
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|k| k.get(0).and_then(|v| v.as_str()).or_else(|| k.as_str()).map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    Some([row("row2"), row("row3"), row("row4")])
 }

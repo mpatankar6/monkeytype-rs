@@ -219,7 +219,9 @@ pub fn App() -> impl IntoView {
             }
         });
     });
-    provide_context(CustomTextOpen(RwSignal::new(false)));
+    let custom_text_open = RwSignal::new(false);
+    provide_context(CustomTextOpen(custom_text_open));
+    provide_context(crate::modals::CustomTextChain::register(custom_text_open));
     let simple_modal = crate::simple_modal::SimpleModalState(RwSignal::new(None));
     crate::simple_modal::register(simple_modal);
     provide_context(simple_modal);
@@ -426,7 +428,7 @@ fn TestConfigBar() -> impl IntoView {
                     </div>
                 </div>
                 <TcButton icon="fa-share" class="shareButton" active=Signal::derive(|| false)
-                    on_click=move || ui.notify("Sharing test settings is not ported yet".into())/>
+                    on_click=|| crate::modals::show(crate::modals::ModalId::ShareTestSettings)/>
             </div>
         </div>
         <button type="button" class="button mobileTestConfig" on:click=move |_| crate::modals::show(crate::modals::ModalId::MobileTestConfig)>
@@ -535,6 +537,7 @@ fn TestPage() -> impl IntoView {
             <LiveStats/>
             <div
                 id="wordsWrapper"
+                class:tape=move || cfg.with(|c| c.tape_mode != engine::config::TapeMode::Off)
                 style:font-size=move || cfg.with(|c| format!("{}rem", c.font_size))
                 style:height=move || ui.wrapper_height.get().map(|h| format!("{h}px")).unwrap_or_default()
                 on:click=move |_| focus_input()
@@ -584,6 +587,9 @@ fn TestPage() -> impl IntoView {
                 ></div>
                 <div
                     id="words"
+                    class:tape=move || cfg.with(|c| c.tape_mode != engine::config::TapeMode::Off)
+                    style:margin-left=move || ui.tape_margin.get().map(|(m, _)| format!("{m}px")).unwrap_or_default()
+                    style:transition=move || ui.tape_margin.get().map(|(_, d)| format!("margin-left {d}ms ease-in-out")).unwrap_or_default()
                     class:blurred=move || !ui.focused.get()
                     class:noErrorBorder=move || cfg.with(|c| !c.custom_background.is_empty())
                     class:blind=move || cfg.with(|c| c.blind_mode)
@@ -624,6 +630,104 @@ fn TestPage() -> impl IntoView {
     }
 }
 
+/// `buildHeatmap` in `ResultWordsHistory.tsx`: five burst buckets.
+#[derive(Clone)]
+struct Heatmap {
+    /// `(value, colorId)` lower bounds.
+    steps: Vec<(f64, usize)>,
+    colors: Vec<String>,
+    unreached: String,
+    legend: Vec<String>,
+}
+
+fn theme_var(name: &str) -> String {
+    document()
+        .document_element()
+        .and_then(|e| web_sys::window()?.get_computed_style(&e).ok().flatten())
+        .and_then(|s| s.get_property_value(name).ok())
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// `blendTwoHexColors(a, b, opacity)` for opaque colors.
+fn blend_hex(a: &str, b: &str, opacity: f64) -> String {
+    let parse = |h: &str| {
+        let h = h.trim_start_matches('#');
+        let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect::<String>() } else { h.to_string() };
+        (0..3).map(|i| u8::from_str_radix(h.get(i * 2..i * 2 + 2).unwrap_or("00"), 16).unwrap_or(0) as f64).collect::<Vec<f64>>()
+    };
+    let (x, y) = (parse(a), parse(b));
+    let c: Vec<u8> = (0..3).map(|i| engine::js::math_round(x[i] * (1.0 - opacity) + y[i] * opacity) as u8).collect();
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+impl Heatmap {
+    fn build(bursts: &[Option<f64>], unit: engine::config::TypingSpeedUnit) -> Option<Self> {
+        let factor = engine::format::convert_factor(unit);
+        let mut list: Vec<f64> = bursts
+            .iter()
+            .flatten()
+            .map(|&x| if x >= 1000.0 { f64::INFINITY } else { x })
+            .map(|b| engine::js::math_round(b * factor))
+            .collect();
+        list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let (error, text, main, sub, sub_alt) =
+            (theme_var("--colorful-error-color"), theme_var("--text-color"), theme_var("--main-color"), theme_var("--sub-color"), theme_var("--sub-alt-color"));
+        let (colors, unreached) = if main.eq_ignore_ascii_case(&text) {
+            (vec![error.clone(), blend_hex(&error, &text, 0.5), sub.clone(), blend_hex(&sub, &text, 0.5), main.clone()], sub_alt)
+        } else {
+            (vec![error.clone(), blend_hex(&error, &text, 0.5), text.clone(), blend_hex(&main, &text, 0.5), main.clone()], sub)
+        };
+        let len = list.len();
+        let at = |f: f64| list.get((len as f64 * f) as usize).copied().unwrap_or(f64::NAN);
+        let steps = vec![(0.0, 0), (at(0.15), 1), (at(0.35), 2), (at(0.65), 3), (at(0.85), 4)];
+        let n = |v: f64| engine::format::js_number_to_string(engine::js::math_round(v));
+        let legend = (0..5)
+            .map(|i| {
+                let next = steps.get(i + 1);
+                match (i, next) {
+                    (0, Some(nx)) => format!("<{}", n(nx.0)),
+                    (4, _) => format!("{}+", n(steps[4].0)),
+                    (_, Some(nx)) if steps[i].0 != nx.0 => format!("{}-{}", n(steps[i].0), n(engine::js::math_round(nx.0) - 1.0)),
+                    (_, Some(_)) => format!("{}-{}", n(steps[i].0), n(steps[i].0)),
+                    _ => String::new(),
+                }
+            })
+            .collect();
+        Some(Self { steps, colors, unreached, legend })
+    }
+
+    /// `getWordColor(burst, heatmap)`.
+    fn word_color(&self, burst: Option<f64>, unit: engine::config::TypingSpeedUnit) -> Option<String> {
+        let Some(burst) = burst else { return Some(self.unreached.clone()) };
+        if !burst.is_finite() {
+            return None;
+        }
+        let value = engine::js::math_round(burst.trunc() * engine::format::convert_factor(unit));
+        let mut color = None;
+        for (val, id) in &self.steps {
+            if value >= *val {
+                color = self.colors.get(*id).cloned();
+            }
+        }
+        color
+    }
+}
+
+/// The watermark's `format(new Date(), "dd MMM yyyy HH:mm")`.
+fn screenshot_date() -> String {
+    let d = js_sys::Date::new_0();
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!(
+        "{:02} {} {} {:02}:{:02}",
+        d.get_date(),
+        MONTHS[d.get_month() as usize % 12],
+        d.get_full_year(),
+        d.get_hours(),
+        d.get_minutes()
+    )
+}
+
 #[component]
 fn ResultPage() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
@@ -634,6 +738,14 @@ fn ResultPage() -> impl IntoView {
         }
     });
     let prefocus: NodeRef<leptos::html::Div> = NodeRef::new();
+    // createKeyHold("Shift"): the screenshot button shows "download" while held
+    let shift_held = RwSignal::new(false);
+    let h1 = window_event_listener(ev::keydown, move |e| if e.key() == "Shift" { shift_held.set(true) });
+    let h2 = window_event_listener(ev::keyup, move |e| if e.key() == "Shift" { shift_held.set(false) });
+    on_cleanup(move || {
+        h1.remove();
+        h2.remove();
+    });
     // ResultButtons: focus a hidden element so tab lands on "next test"
     Effect::new(move |_| {
         if let Some(el) = prefocus.get() {
@@ -653,7 +765,12 @@ fn ResultPage() -> impl IntoView {
     };
     view! {
         <div id="result">
-            {move || ui.result.get().map(|r| view! {
+            {move || ui.result.get().map(|r| {
+                let history = StoredValue::new(r.history.clone());
+                let bursts = StoredValue::new(r.history_bursts.clone());
+                let unit = move || ui.config.with(|c| c.typing_speed_unit);
+                let heat = move || ui.config.with(|c| c.burst_heatmap).then(|| bursts.with_value(|b| Heatmap::build(b, unit()))).flatten();
+                view! {
                 <div id="resultScreenshotTarget">
                     <div class="resultTop">
                         <div class="mainStats">
@@ -701,18 +818,91 @@ fn ResultPage() -> impl IntoView {
                             <button type="button" tabindex="-1" class="textButton titleButton" aria-label="Copy slow words list"
                                 on:click=|_| controller::copy_slow_words_list()><i class="fa-tachometer-alt fas fa-fw"></i></button>
                             <button type="button" tabindex="-1" class="textButton titleButton" aria-label="Toggle burst heatmap"
-                                on:click=move |_| ui.notify("The burst heatmap is not ported yet".into())><i class="fa-fire-alt fas fa-fw"></i></button>
+                                on:click=move |_| controller::apply_setting("burstHeatmap", &serde_json::Value::Bool(!ui.config.with_untracked(|c| c.burst_heatmap)))>
+                                <i class="fa-fire-alt fas fa-fw"></i>
+                            </button>
+                            {move || heat().map(|h| view! {
+                                <div class="heatmapLegend">
+                                    <div class="heatmapSteps">
+                                        {h.legend.iter().zip(h.colors.iter()).map(|(text, color)| view! {
+                                            <div class="heatmapStep" style:background=color.clone()><div>{text.clone()}</div></div>
+                                        }).collect_view()}
+                                    </div>
+                                </div>
+                            })}
                         </div>
-                        <div class="words" inner_html=r.history.join("")></div>
+                        <div class="words" inner_html=move || {
+                            let h = heat();
+                            history.with_value(|history| bursts.with_value(|bursts| {
+                                history.iter().zip(bursts.iter()).map(|(html, burst)| match h.as_ref().and_then(|h| h.word_color(*burst, unit())) {
+                                    // letters take the heatmap color instead of their own
+                                    Some(color) => html.replacen("<div class=\"word", &format!("<div style=\"color:{color}\" class=\"heat word"), 1),
+                                    None => html.clone(),
+                                }).collect::<String>()
+                            }))
+                        }></div>
                     </div>
-                    <div class="loginPrompt">
+                    <Show when=move || ui.replay.with(Option::is_some) && !ui.screenshotting.get()>
+                        <div id="resultReplay">
+                            <div class="title">
+                                "watch replay "
+                                <button type="button" id="playpauseReplayButton" class="textButton titleButton first" tabindex="-1"
+                                    aria-label=move || match ui.replay.with(|r| r.as_ref().map(|r| r.play_state)) {
+                                        Some("playing") => "Pause replay",
+                                        Some("paused") => "Resume replay",
+                                        _ => "Start replay",
+                                    }
+                                    on:click=|_| controller::toggle_replay_playback()>
+                                    <i class=move || if ui.replay.with(|r| r.as_ref().is_some_and(|r| r.play_state == "playing")) { "fa-pause fas" } else { "fa-play fas" }></i>
+                                </button>
+                                <p id="replayStats">{move || ui.replay.with(|r| r.as_ref().map(|r| r.stats.clone()).unwrap_or_default())}</p>
+                            </div>
+                            <div id="replayWordsWrapper">
+                                <div id="replayWords" class="words" data-ui-element="replayWords">
+                                    {move || ui.replay.with(|r| r.as_ref().map(|r| r.words.clone()).unwrap_or_default()).into_iter().enumerate().map(|(wi, w)| {
+                                        let html: String = w.letters.iter().enumerate().map(|(li, l)| {
+                                            let class = match l.state {
+                                                engine::replay::LetterState::Correct => "correct",
+                                                engine::replay::LetterState::Incorrect if l.extra => "incorrect extra",
+                                                engine::replay::LetterState::Incorrect => "incorrect",
+                                                engine::replay::LetterState::Untyped => "",
+                                            };
+                                            let ch = l.ch.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                                            format!("<letter class=\"{class}\" data-li=\"{li}\">{ch}</letter>")
+                                        }).collect();
+                                        view! {
+                                            <div class="word" class:error=w.error class:typed=w.typed
+                                                inner_html=html
+                                                on:click=move |e: ev::MouseEvent| {
+                                                    let li = e.target()
+                                                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                                                        .and_then(|t| t.get_attribute("data-li"))
+                                                        .and_then(|v| v.parse::<usize>().ok());
+                                                    if let Some(li) = li { controller::replay_jump_to(wi, li) }
+                                                }>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            </div>
+                        </div>
+                    </Show>
+                    <Show when=move || ui.screenshotting.get()>
+                        <div class="watermark">
+                            <span>{screenshot_date()}</span>
+                            <span>"|"</span>
+                            <span>"monkeytype.com"</span>
+                        </div>
+                    </Show>
+                    <div class="loginPrompt" class:hidden=move || ui.screenshotting.get()>
                         <a href="#" on:click=move |e: ev::MouseEvent| { e.prevent_default(); ui.notify("Accounts are not ported yet".into()); }>"Sign in"</a>
                         " to save your result"
                     </div>
                 </div>
+                }
             })}
             <div tabindex="-1" class="prefocus" node_ref=prefocus></div>
-            <div class="resultButtons">
+            <div class="resultButtons" class:hidden=move || ui.screenshotting.get()>
                 {button("restartTestButton", "Next test", "fa-chevron-right fas", Box::new(|| controller::restart(Default::default())))}
                 {button("restartTestButtonWithSameWordset", "Repeat test", "fa-sync-alt fas",
                     Box::new(|| controller::restart(engine::session::RestartOptions { with_same_wordset: true, ..Default::default() })))}
@@ -724,8 +914,12 @@ fn ResultPage() -> impl IntoView {
                     crate::modals::show(crate::modals::ModalId::PractiseWords);
                 }))}
                 {button("showWordHistoryButton", "Toggle words history", "fa-align-left fas", Box::new(move || history_open.update(|o| *o = !*o)))}
-                {button("watchReplayButton", "Watch replay", "fa-backward fas", Box::new(move || ui.notify("Replay is not ported yet".into())))}
-                {button("saveScreenshotButton", "Copy screenshot to clipboard", "fa-image far", Box::new(move || ui.notify("Screenshots are not ported yet".into())))}
+                {button("watchReplayButton", "Watch replay", "fa-backward fas", Box::new(controller::toggle_replay))}
+                <button type="button" class="text resultButton" id="saveScreenshotButton"
+                    aria-label="Copy screenshot to clipboard (shift click to download)"
+                    on:click=move |e: ev::MouseEvent| controller::screenshot_result(e.shift_key())>
+                    <i class=move || if shift_held.get() { "fa-download fas fa-fw" } else { "fa-image far fa-fw" }></i>
+                </button>
             </div>
         </div>
     }
@@ -1282,9 +1476,50 @@ fn CustomTextModal() -> impl IntoView {
     let limit_section = RwSignal::new(String::new());
     let file_ref: NodeRef<leptos::html::Input> = NodeRef::new();
 
-    // beforeShow: initState
+    let chain = use_context::<crate::modals::CustomTextChain>().unwrap();
+    let long_warning = RwSignal::new(false);
+    let is_long_loaded = move || ui.custom_text_indicator.with_untracked(|i| i.as_ref().is_some_and(|(_, long)| *long));
+    let disable_long_tracking = move || {
+        controller::set_custom_text_indicator(None);
+        ui.notify("Disabled long custom text progress tracking".into());
+        long_warning.set(false);
+    };
+    let clean_up = move || engine::custom_text::clean_up_text(&text.get_untracked(), pipe.get_untracked());
+
+    // handleIncomingData
+    let handle_incoming = move || {
+        let Some(data) = chain.incoming.get_untracked() else { return };
+        chain.incoming.set(None);
+        if !data.long && is_long_loaded() {
+            disable_long_tracking();
+        }
+        if data.long {
+            long_warning.set(true);
+        }
+        let delimiter = data.pipe_delimiter.unwrap_or(pipe.get_untracked());
+        let incoming = match data.split_text {
+            Some(words) => words.join(if delimiter { "|" } else { " " }),
+            None => data.text.unwrap_or_default(),
+        };
+        let new_text = if data.set { incoming } else { format!("{} {incoming}", text.get_untracked()) };
+        if let Some(p) = data.pipe_delimiter {
+            pipe.set(p);
+        }
+        text.set(new_text);
+        mode.set(FormMode::Simple);
+        limit_word.set(clean_up().len().to_string());
+        limit_time.set(String::new());
+        limit_section.set(String::new());
+    };
+
+    // beforeShow: initState, or the chained child's data
     Effect::new(move |_| {
         if open.get() {
+            if chain.chained.get_untracked() {
+                chain.chained.set(false);
+                handle_incoming();
+                return;
+            }
             let f = controller::custom_text_form();
             text.set(f.text);
             pipe.set(f.pipe_delimiter);
@@ -1292,6 +1527,7 @@ fn CustomTextModal() -> impl IntoView {
             limit_word.set(f.limit_word);
             limit_time.set(f.limit_time);
             limit_section.set(f.limit_section);
+            long_warning.set(is_long_loaded());
         }
     });
 
@@ -1308,7 +1544,7 @@ fn CustomTextModal() -> impl IntoView {
             open.set(false);
         }
     };
-    let limit_disabled = move || mode.get() == FormMode::Simple;
+    let limit_disabled = move || mode.get() == FormMode::Simple || long_warning.get();
 
     // handleDelimiterChange
     let set_delimiter = move |new_pipe: bool| {
@@ -1344,7 +1580,7 @@ fn CustomTextModal() -> impl IntoView {
     let tool = move |label: &'static str, f: fn(&str) -> String| view! {
         <button type="button" class="button ctButton fullWidth" on:click=move |_| text.update(|t| *t = f(t))>{label}</button>
     };
-    let not_ported = move |what: &'static str| move |_| ui.notify(format!("{what} is not ported yet"));
+    let show_child = move |id: crate::modals::ModalId| move |_| chain.show_child(id);
 
     view! {
         <Show when=move || open.get()>
@@ -1358,10 +1594,21 @@ fn CustomTextModal() -> impl IntoView {
                         <div class="separatorLine ctSeparator"></div>
                         <div class="ctMain">
                             <div class="ctTopButtons">
-                                <button type="button" class="button" on:click=not_ported("Saving custom texts")><i class="fa-save fas"></i>"save"</button>
-                                <button type="button" class="button" on:click=not_ported("Saved texts")><i class="fa-folder fas"></i>"saved texts"</button>
+                                <button type="button" class="button" on:click=move |_| {
+                                    chain.to_save.set((clean_up(), pipe.get_untracked()));
+                                    chain.show_child(crate::modals::ModalId::SaveCustomText);
+                                }><i class="fa-save fas"></i>"save"</button>
+                                <button type="button" class="button" on:click=show_child(crate::modals::ModalId::SavedTexts)><i class="fa-folder fas"></i>"saved texts"</button>
                             </div>
                             <div class="ctTextareaWrap">
+                                <Show when=move || long_warning.get()>
+                                    <div class="ctLongWarning" on:click=move |_| long_warning.set(false)>
+                                        <div>
+                                            <p class="ctLongWarningTitle">"A long custom text is currently loaded."<br/>"Editing the text will disable progress tracking."</p>
+                                            <p class="ctLongWarningSub">"Click anywhere to start editing the text."</p>
+                                        </div>
+                                    </div>
+                                </Show>
                                 <textarea class="ctTextarea" placeholder="type or paste your custom text"
                                     prop:value=move || text.get()
                                     on:input=(move |e: ev::Event| text.set(event_target_value(&e)))
@@ -1372,11 +1619,21 @@ fn CustomTextModal() -> impl IntoView {
                                             submit();
                                         }
                                     })
+                                    on:keypress=(move |e: web_sys::KeyboardEvent| {
+                                        // handleTextareaKeypress
+                                        if long_warning.get_untracked() {
+                                            e.prevent_default();
+                                            return;
+                                        }
+                                        if is_long_loaded() {
+                                            disable_long_tracking();
+                                        }
+                                    })
                                 ></textarea>
                             </div>
-                            <button type="submit" class="button ctOk">"ok"</button>
+                            <button type="submit" class="button ctOk" disabled=move || long_warning.get()>"ok"</button>
                         </div>
-                        <div class="ctSidebar">
+                        <div class="ctSidebar" class:ctDisabled=move || long_warning.get()>
                             {group("Mode", "fa-cog", "Change the way words are generated.", view! {
                                 <div class="ctRow">
                                     {mode_button("simple", FormMode::Simple)}
@@ -1424,8 +1681,8 @@ fn CustomTextModal() -> impl IntoView {
                                 <button type="button" class="button ctButton" on:click=move |_| if let Some(f) = file_ref.get_untracked() { f.click() }>
                                     <i class="fa-file-import fas"></i>"open file"
                                 </button>
-                                <button type="button" class="button ctButton" on:click=not_ported("The words filter")><i class="fa-filter fas"></i>"words filter"</button>
-                                <button type="button" class="button ctButton" on:click=not_ported("The custom generator")><i class="fa-cogs fas"></i>"custom generator"</button>
+                                <button type="button" class="button ctButton" on:click=show_child(crate::modals::ModalId::WordFilter)><i class="fa-filter fas"></i>"words filter"</button>
+                                <button type="button" class="button ctButton" on:click=show_child(crate::modals::ModalId::CustomGenerator)><i class="fa-cogs fas"></i>"custom generator"</button>
                             </div>
                             {group("Remove zero-width characters", "fa-text-width", "Fully remove zero-width characters.",
                                 tool("apply", |t| t.chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')).collect()).into_any())}

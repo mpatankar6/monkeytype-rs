@@ -47,6 +47,8 @@ pub struct ResultVm {
     pub chart: ChartVm,
     /// The words history, one HTML string per word.
     pub history: Vec<String>,
+    /// Each history word's burst (`getWordBurstHistory`), aligned with `history`.
+    pub history_bursts: Vec<Option<f64>>,
     pub show_history: bool,
     /// `"N% afk"`, or empty.
     pub time_afk: String,
@@ -133,9 +135,19 @@ impl ResultVm {
                 err: r.chart_data.err.clone(),
             },
             history: Vec::new(),
+            history_bursts: Vec::new(),
             show_history: config.always_show_words_history,
         }
     }
+}
+
+/// The replay panel (`replayState`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayVm {
+    /// "start", "playing" or "paused".
+    pub play_state: &'static str,
+    pub words: Vec<engine::replay::ReplayWord>,
+    pub stats: String,
 }
 
 /// The live timer and stats (`LiveStatsMini`, `LiveStatsText*`, `BarTimerProgress`).
@@ -169,6 +181,8 @@ pub struct Ui {
     pub caret: RwSignal<Option<CaretPos>>,
     pub pace_caret: RwSignal<Option<CaretPos>>,
     pub wrapper_height: RwSignal<Option<f64>>,
+    /// Tape mode: `#words`' left margin and its scroll duration in ms.
+    pub tape_margin: RwSignal<Option<(f64, u32)>>,
     pub live: RwSignal<Option<LiveVm>>,
     pub test_active: RwSignal<bool>,
     pub focused: RwSignal<bool>,
@@ -193,6 +207,12 @@ pub struct Ui {
     pub keymap_flash: RwSignal<std::collections::HashMap<String, (u32, bool)>>,
     /// `wordsHaveNumbers()`
     pub words_have_numbers: RwSignal<bool>,
+    /// `replayState`: None while closed.
+    pub replay: RwSignal<Option<ReplayVm>>,
+    /// `getIsScreenshotting()`.
+    pub screenshotting: RwSignal<bool>,
+    /// `getCustomTextIndicator()`: the loaded saved text's name and whether it is long.
+    pub custom_text_indicator: RwSignal<Option<(String, bool)>>,
 }
 
 impl Ui {
@@ -203,6 +223,7 @@ impl Ui {
             caret: RwSignal::new(None),
             pace_caret: RwSignal::new(None),
             wrapper_height: RwSignal::new(None),
+            tape_margin: RwSignal::new(None),
             live: RwSignal::new(None),
             test_active: RwSignal::new(false),
             focused: RwSignal::new(true),
@@ -217,6 +238,9 @@ impl Ui {
             keymap_highlight: RwSignal::new(None),
             keymap_flash: RwSignal::new(Default::default()),
             words_have_numbers: RwSignal::new(false),
+            replay: RwSignal::new(None),
+            screenshotting: RwSignal::new(false),
+            custom_text_indicator: RwSignal::new(None),
             preferred_font: RwSignal::new(None),
         }
     }

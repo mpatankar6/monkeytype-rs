@@ -6,6 +6,7 @@ mod commandline;
 mod controller;
 mod keymap;
 mod modals;
+mod screenshot;
 mod settings;
 mod simple_modal;
 mod slim_select;
