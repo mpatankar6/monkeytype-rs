@@ -1,3 +1,6 @@
+People are rewriting everything to Rust with agents without knowing Rust. I
+assumed it couldn't possibly be that easy. And uh, it is in fact that easy...
+
 # monkeytype-rs
 
 A Rust port of [Monkeytype](https://github.com/monkeytypegame/monkeytype), ported from upstream

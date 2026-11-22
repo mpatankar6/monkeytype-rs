@@ -11,6 +11,7 @@ pub mod strings;
 pub mod result;
 pub mod direction;
 pub mod random;
+pub mod search;
 pub mod text;
 pub mod words;
 pub mod config;

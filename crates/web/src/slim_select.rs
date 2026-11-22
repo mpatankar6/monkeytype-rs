@@ -49,6 +49,19 @@ pub fn slim_select(
     selected: impl Fn() -> Vec<String> + Copy + Send + Sync + 'static,
     on_change: impl Fn(Vec<String>) + Copy + Send + Sync + 'static,
 ) -> AnyView {
+    slim_select_with(data, multiple, min_selected, None, true, selected, on_change)
+}
+
+/// `<SlimSelect>` with `settings.placeholderText` and `settings.showSearch`.
+pub fn slim_select_with(
+    data: Arc<SsData>,
+    multiple: bool,
+    min_selected: usize,
+    placeholder: Option<&'static str>,
+    show_search: bool,
+    selected: impl Fn() -> Vec<String> + Copy + Send + Sync + 'static,
+    on_change: impl Fn(Vec<String>) + Copy + Send + Sync + 'static,
+) -> AnyView {
     // slim-select's store selects the first option when a single select's
     // value matches none of them
     let first_value = data.all().first().map(|o| o.value.clone());
@@ -240,6 +253,9 @@ pub fn slim_select(
 
     let values = move || {
         let sel = selected();
+        if multiple && sel.is_empty() && let Some(p) = placeholder {
+            return view! { <div class="ss-placeholder">{p}</div> }.into_any();
+        }
         if multiple {
             sel.into_iter()
                 .map(|v| {
@@ -302,7 +318,7 @@ pub fn slim_select(
                 class:ss-open-above=move || open.get() && above.get()
                 class:ss-open-below=move || open.get() && !above.get()
             >
-                <div class="ss-search">
+                <div class="ss-search" class:ss-hide=(!show_search)>
                     <input type="search" placeholder="Search" tabindex="-1" aria-label="Search"
                         autocapitalize="off" autocomplete="off"
                         node_ref=search_ref

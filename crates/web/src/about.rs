@@ -49,7 +49,11 @@ pub fn AboutPage() -> impl IntoView {
     };
     let big_button = |text: &'static str, icon: &'static str, href: Option<&'static str>| match href {
         Some(h) => view! { <a class="button aboutButton" href=h target="_blank" rel="noreferrer noopener"><i class=icon></i>{text}</a> }.into_any(),
-        None => view! { <button class="button aboutButton" on:click=move |_| ui.notify(format!("{text} is not ported yet"))><i class=icon></i>{text}</button> }.into_any(),
+        None => view! {
+            <button class="button aboutButton" on:click=move |_| crate::modals::show(
+                if text == "support" { crate::modals::ModalId::Support } else { crate::modals::ModalId::Contact }
+            )><i class=icon></i>{text}</button>
+        }.into_any(),
     };
     let credit = |text: &'static str, href: &'static str, rest: &'static str| view! {
         <p><a class="textButton creditLink" href=href target="_blank" rel="noreferrer noopener">{text}</a>{rest}</p>

@@ -1991,3 +1991,94 @@ a {
   .modal.customTextModal .ctSeparator { display: none; }
   .modal.customTextModal .ctMain { grid-row-start: 1; }
 }
+
+/* AnimatedModal.tsx (shared shell) */
+.animatedModalWrapper { display: flex; align-items: center; justify-content: center; }
+.modal.animatedModal {
+  height: max-content;
+  max-height: 100%;
+  max-width: 28rem;
+  gap: 1rem;
+  overflow: auto;
+  border-radius: calc(var(--roundness) * 2);
+  padding: 1rem;
+  box-shadow: 0 0 0 4px var(--sub-alt-color);
+  &:focus { outline: none; }
+  .modalTitle { font-size: 1.5rem; line-height: 2rem; color: var(--sub-color); }
+}
+@media (min-width: 721px) { .modal.animatedModal { padding: 2rem; } }
+
+/* PractiseWordsModal.tsx */
+.modal.practiseWordsModal {
+  max-width: 400px;
+  .pwForm { display: grid; gap: 1rem; }
+  .pwGroup { display: grid; gap: 0.5rem; }
+  .pwTitle { display: flex; place-items: center; gap: 0.5em; margin: 0; font-size: 1em; font-weight: normal; line-height: 1.25; color: var(--sub-color); }
+  .pwButtons { display: flex; gap: 0.5rem; }
+  .grow { flex-grow: 1; }
+}
+
+/* QuoteSearchModal.tsx: max-w-[1000px] h-[80vh] grid-rows-[auto_auto_1fr_auto] */
+.modal.quoteSearchModal {
+  max-width: 1000px;
+  height: 80vh;
+  grid-template-rows: auto auto 1fr auto;
+  .qsHeader { display: flex; flex-direction: column; justify-content: space-between; gap: 0.5rem; }
+  .qsFilters { display: flex; flex-direction: column; gap: 1rem; }
+  .qsSearch { flex-grow: 3; }
+  .qsLength { flex-grow: 1; }
+  .qsList { display: grid; align-content: baseline; gap: 0.5rem; overflow-y: auto; }
+  .qsItem {
+    display: grid;
+    cursor: pointer;
+    gap: 0.5rem;
+    border-radius: var(--roundness);
+    padding: 1rem;
+    user-select: none;
+    transition: background-color 0.125s;
+    &:hover { background: var(--sub-alt-color); }
+    .highlight { color: var(--main-color); }
+  }
+  .qsText { color: var(--text-color); }
+  .qsMeta { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .qsField { font-size: 0.75rem; line-height: 1rem; color: var(--sub-color); }
+  .qsLabel { opacity: 0.5; }
+  .qsSource { grid-column: span 2; display: flex; }
+  .grow { flex-grow: 1; }
+  .qsPager { display: grid; grid-template-columns: 1fr 1fr; align-items: center; justify-content: center; gap: 0.5rem; }
+  .qsPrev { justify-self: end; padding-inline: 2.5rem; }
+  .qsNext { padding-inline: 2.5rem; }
+  .qsInfo { grid-column: span 2; grid-row-start: 1; padding-inline: 1rem; text-align: center; color: var(--sub-color); }
+}
+@media (min-width: 721px) {
+  .modal.quoteSearchModal {
+    .qsHeader, .qsFilters { flex-direction: row; }
+    .qsMeta { grid-template-columns: 1fr 1fr 3fr; }
+    .qsSource { grid-column: span 1; }
+    .qsPager { grid-template-columns: repeat(3, 1fr); }
+    .qsPrev, .qsNext { width: max-content; }
+    .qsInfo { grid-column: span 1; grid-row: auto; }
+  }
+}
+
+/* ContactModal.tsx / SupportModal.tsx (max-w-4xl) */
+.modal.contactModal, .modal.supportModal { max-width: 56rem; }
+.modal.contactModal {
+  .contactButtons { margin-top: 1rem; display: grid; gap: 1rem; }
+  .contactButton { justify-content: flex-start; gap: 1rem; padding: 1rem; font-size: 1.125rem; line-height: 1.75rem; text-decoration: none; }
+}
+.modal.supportModal {
+  .supportButtons { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+  .supportButton { display: flex; height: 100%; flex-direction: column; justify-content: center; align-items: center; padding: 1rem; text-decoration: none; }
+}
+@media (min-width: 426px) { .modal.supportModal .supportButtons { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 849px) {
+  .modal.contactModal .contactButtons { grid-template-columns: 1fr 1fr; }
+  .modal.supportModal .supportButtons { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* MobileTestConfigModal.tsx */
+.modal.mobileTestConfigModal {
+  .mcGroup { display: grid; gap: 0.5rem; }
+  .separatorLine { height: 0.25rem; width: 100%; border-radius: var(--roundness); background: var(--sub-alt-color); }
+}

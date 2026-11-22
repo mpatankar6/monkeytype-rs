@@ -5,6 +5,7 @@ mod app;
 mod commandline;
 mod controller;
 mod keymap;
+mod modals;
 mod settings;
 mod simple_modal;
 mod slim_select;

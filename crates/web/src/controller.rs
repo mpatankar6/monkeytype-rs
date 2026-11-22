@@ -159,6 +159,8 @@ pub struct Controller {
     today_seconds: f64,
     /// `getLastEventLog()`.
     last_event_log: Option<engine::events::types::EventLog>,
+    /// `practise-words.ts` module state.
+    practise: engine::practise_words::PractiseWords,
     languages: HashMap<String, LanguageObject>,
     timer_handle: Option<i32>,
     /// `wordsRenderState.firstRenderedWordIndex`.
@@ -285,6 +287,7 @@ pub fn boot(ui: Ui) {
             session,
             today_seconds: 0.0,
             last_event_log: None,
+            practise: engine::practise_words::PractiseWords::new(),
             languages: HashMap::new(),
             timer_handle: None,
             first_rendered: 0,
@@ -389,7 +392,11 @@ pub fn load_layout() {
 /// Change the config, persist it, and restart (what the config bar does).
 pub fn set_config(f: impl FnOnce(&mut Config)) {
     let cfg = with(|c| {
+        let mode = c.session.config.mode;
         f(&mut c.session.config);
+        if c.session.config.mode != mode {
+            c.practise.reset_before();
+        }
         c.session.config.clone()
     });
     if let Some(cfg) = cfg {
@@ -411,7 +418,11 @@ pub fn apply_setting(key: &str, value: &serde_json::Value) {
         }
     }
     let restart_needed = with(|c| {
+        let mode = c.session.config.mode;
         let r = crate::commandline::apply(&mut c.session.config, key, value);
+        if c.session.config.mode != mode {
+            c.practise.reset_before();
+        }
         save_config(&c.session.config);
         c.ui.config.set(c.session.config.clone());
         r
@@ -512,11 +523,11 @@ pub fn import_config() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "import settings".into(),
         text: None,
-        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: String::new(), number: false }),
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: String::new(), number: false }],
         button_text: "import".into(),
         live: None,
         note_html: None,
-        on_submit: std::sync::Arc::new(|text: String| apply_config_json(&text)),
+        on_submit: std::sync::Arc::new(|v: Vec<String>| apply_config_json(&v[0])),
     });
 }
 
@@ -547,6 +558,33 @@ pub fn reset_settings() {
 
 /// `restartTest()`.
 pub fn restart(opts: RestartOptions) {
+    // restartTest: leaving a practice test reverts to the previous settings
+    with(|c| {
+        let before = c.practise.before.clone();
+        if let Some(mode) = before.mode
+            && !opts.with_same_wordset
+            && !opts.practise_missed
+        {
+            c.ui.notify("Reverting to previous settings.".into());
+            if let Some(p) = before.punctuation {
+                c.session.config.punctuation = p;
+            }
+            if let Some(n) = before.numbers {
+                c.session.config.numbers = n;
+            }
+            if let Some(ct) = before.custom_text {
+                c.session.custom_text.set_text(ct.text);
+                c.session.custom_text.limit_mode = ct.limit_mode;
+                c.session.custom_text.limit_value = ct.limit_value;
+                c.session.custom_text.pipe_delimiter = ct.pipe_delimiter;
+                save_custom_text(&c.session.custom_text);
+            }
+            c.session.config.set_with_overrides("mode", |cfg| cfg.mode = mode);
+            c.practise.reset_before();
+            save_config(&c.session.config);
+            c.ui.config.set(c.session.config.clone());
+        }
+    });
     let outcome = with(|c| {
         let ui = WebUi { first_rendered: c.first_rendered };
         c.stop_timer();
@@ -1344,11 +1382,12 @@ pub fn custom_font_prompt(ui: Ui) {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Custom font".into(),
         text: Some("Make sure you have the font installed on your computer before applying".into()),
-        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: "font name".into(), init: String::new(), number: false }),
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "font name".into(), init: String::new(), number: false }],
         button_text: "apply".into(),
         live: None,
         note_html: None,
-        on_submit: std::sync::Arc::new(move |name: String| {
+        on_submit: std::sync::Arc::new(move |v: Vec<String>| {
+            let name = v[0].clone();
             // normalizeName: trim, spaces to underscores
             let name = name.trim().replace(' ', "_");
             let valid = !name.is_empty()
@@ -1426,16 +1465,16 @@ pub fn copy_slow_words_list() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Copy slow words".into(),
         text: None,
-        input: Some(crate::simple_modal::SimpleInput {
+        inputs: vec![crate::simple_modal::SimpleInput {
             label: Some("WPM threshold:".into()),
             placeholder: "80".into(),
             init: engine::format::js_number_to_string(avg),
             number: true,
-        }),
+        }],
         button_text: "copy".into(),
         live: None,
         note_html: None,
-        on_submit: std::sync::Arc::new(move |input: String| copy_slow_words(ui, &words, &bursts, &input)),
+        on_submit: std::sync::Arc::new(move |v: Vec<String>| copy_slow_words(ui, &words, &bursts, &v[0])),
     });
 }
 
@@ -1466,7 +1505,7 @@ pub fn show_test_duration_modal() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Test Duration".into(),
         text: None,
-        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: "duration".into(), init: time.to_string(), number: false }),
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "duration".into(), init: time.to_string(), number: false }],
         button_text: "apply".into(),
         live: Some(std::sync::Arc::new(|v: &str| {
             let d = crate::simple_modal::parse_duration(v);
@@ -1479,7 +1518,8 @@ pub fn show_test_duration_modal() {
             }
         })),
         note_html: Some(format!("You can use \u{201c}h\u{201d} for hours and \u{201c}m\u{201d} for minutes, for example \u{201c}1h30m\u{201d}.<br><br>{BAIL_OUT_NOTE}")),
-        on_submit: std::sync::Arc::new(move |v: String| {
+        on_submit: std::sync::Arc::new(move |v: Vec<String>| {
+            let v = v[0].clone();
             let val = crate::simple_modal::parse_duration(&v);
             if !val.is_finite() || val < 0.0 {
                 ui.notify("Custom time must be a positive number or zero".into());
@@ -1502,11 +1542,12 @@ pub fn show_word_amount_modal() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Custom word amount".into(),
         text: None,
-        input: Some(crate::simple_modal::SimpleInput { label: None, placeholder: "word amount".into(), init: words.to_string(), number: true }),
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "word amount".into(), init: words.to_string(), number: true }],
         button_text: "apply".into(),
         live: None,
         note_html: Some(BAIL_OUT_NOTE.into()),
-        on_submit: std::sync::Arc::new(move |v: String| {
+        on_submit: std::sync::Arc::new(move |v: Vec<String>| {
+            let v = v[0].clone();
             let Ok(val) = v.trim().parse::<u32>() else {
                 ui.notify("Word amount must be a non-negative number".into());
                 return;
@@ -1520,4 +1561,94 @@ pub fn show_word_amount_modal() {
             }
         }),
     });
+}
+
+fn save_custom_text(ct: &engine::words::data::CustomTextSettings) {
+    if let (Some(s), Ok(j)) = (local_storage(), serde_json::to_string(ct)) {
+        let _ = s.set_item(CUSTOM_TEXT_KEY, &j);
+    }
+}
+
+/// PractiseWordsModal "start": `PractiseWords.init(missed, slow)`, then
+/// `restartTest({ practiseMissed: true })`.
+pub fn start_practise(missed: engine::practise_words::Missed, slow: bool) {
+    with(|c| {
+        let input = engine::practise_words::PractiseInput {
+            event_log: c.last_event_log.as_ref(),
+            config: &c.session.config,
+            words: &c.session.words,
+            custom_text: &c.session.custom_text,
+            performance_now: perf_now(),
+        };
+        let outcome = c.practise.init(missed, slow, &input);
+        for n in outcome.notices {
+            c.ui.notify(n);
+        }
+        let Some(apply) = outcome.apply else { return };
+        // setConfig("mode", "custom", { nosave: true })
+        c.session.config.set_with_overrides("mode", |cfg| cfg.mode = apply.mode);
+        if !apply.nosave {
+            save_config(&c.session.config);
+        }
+        c.ui.config.set(c.session.config.clone());
+        c.session.custom_text = apply.custom_text;
+        save_custom_text(&c.session.custom_text);
+    });
+    // upstream restarts whether or not init started a practice test
+    restart(RestartOptions { practise_missed: true, ..Default::default() });
+}
+
+/// One quote in the quote search list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuoteRow {
+    pub id: i64,
+    pub text: String,
+    pub source: String,
+    pub length: u32,
+    pub group: usize,
+}
+
+/// QuoteSearchModal `afterShow`: the language's quotes (fetched if needed)
+/// and whether the language is right to left.
+pub async fn quote_search_data() -> Option<(String, Vec<QuoteRow>, bool)> {
+    let language = with(|c| c.session.config.language.clone())?;
+    let _ = ensure_language(&language).await;
+    let lang = if language.starts_with("swiss_german") { "german".to_string() } else { language.clone() };
+    let quotes_lang = engine::text::remove_language_size(&lang);
+    if with(|c| c.session.quotes.needs_fetch(&lang)).unwrap_or(false) {
+        let text = fetch_text(&format!("quotes/{quotes_lang}.json")).await.ok()?;
+        let file = serde_json::from_str::<QuoteFile>(&text).ok()?;
+        with(|c| {
+            let lengths = c.session.config.quote_length.clone();
+            let mut rng = MathRandom;
+            c.session.quotes.load(file, Some(&lengths), &mut rng);
+        });
+    }
+    with(|c| {
+        let rtl = c.languages.get(&language).is_some_and(|l| l.right_to_left);
+        let rows = c
+            .session
+            .quotes
+            .quotes
+            .iter()
+            .map(|q| QuoteRow { id: q.id, text: q.text.clone(), source: q.source.clone(), length: q.length, group: q.group })
+            .collect();
+        (quotes_lang.clone(), rows, rtl)
+    })
+}
+
+/// QuoteSearchModal `applyQuote(id)`.
+pub fn apply_quote(id: i64) {
+    let Some(ui) = with(|c| c.ui) else { return };
+    if id < 0 {
+        ui.notify("Quote ID must be at least 1".into());
+        return;
+    }
+    with(|c| {
+        c.session.selected_quote_id = id;
+        c.session.config.quote_length = vec![-2];
+        save_config(&c.session.config);
+        c.ui.config.set(c.session.config.clone());
+    });
+    restart(RestartOptions::default());
 }

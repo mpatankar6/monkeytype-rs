@@ -250,6 +250,7 @@ pub fn App() -> impl IntoView {
             <CustomTextModal/>
             <CustomBackground/>
             <crate::simple_modal::SimpleModal/>
+            <crate::modals::Modals/>
             <ScrollToTop/>
             // Overlays.tsx: the touch-device command line button
             <button type="button" id="commandLineMobileButton" tabindex="-1" on:click=move |_| cl.show()>
@@ -417,7 +418,7 @@ fn TestConfigBar() -> impl IntoView {
                         }).collect_view()}
                         <TcButton icon="fa-search"
                             active=Signal::derive(move || cfg.with(|c| c.quote_length == vec![-2]))
-                            on_click=move || ui.notify("Quote search is not ported yet".into())/>
+                            on_click=|| crate::modals::show(crate::modals::ModalId::QuoteSearch)/>
                     </div>
                     <div class="card mode2" class:hidden=move || mode() != Mode::Custom>
                         <TcButton text="change" active=Signal::derive(|| false)
@@ -428,7 +429,7 @@ fn TestConfigBar() -> impl IntoView {
                     on_click=move || ui.notify("Sharing test settings is not ported yet".into())/>
             </div>
         </div>
-        <button type="button" class="button mobileTestConfig" on:click=move |_| ui.notify("Mobile test settings are not ported yet".into())>
+        <button type="button" class="button mobileTestConfig" on:click=move |_| crate::modals::show(crate::modals::ModalId::MobileTestConfig)>
             <i class="fa-cog fas"></i>"test settings"
         </button>
     }
@@ -715,7 +716,13 @@ fn ResultPage() -> impl IntoView {
                 {button("restartTestButton", "Next test", "fa-chevron-right fas", Box::new(|| controller::restart(Default::default())))}
                 {button("restartTestButtonWithSameWordset", "Repeat test", "fa-sync-alt fas",
                     Box::new(|| controller::restart(engine::session::RestartOptions { with_same_wordset: true, ..Default::default() })))}
-                {button("practiseWordsButton", "Practice words", "fa-exclamation-triangle fas", Box::new(move || ui.notify("Practice words is not ported yet".into())))}
+                {button("practiseWordsButton", "Practice words", "fa-exclamation-triangle fas", Box::new(move || {
+                    if ui.config.with_untracked(|c| c.mode == Mode::Zen) {
+                        ui.notify("Practice words is unsupported in zen mode".into());
+                        return;
+                    }
+                    crate::modals::show(crate::modals::ModalId::PractiseWords);
+                }))}
                 {button("showWordHistoryButton", "Toggle words history", "fa-align-left fas", Box::new(move || history_open.update(|o| *o = !*o)))}
                 {button("watchReplayButton", "Watch replay", "fa-backward fas", Box::new(move || ui.notify("Replay is not ported yet".into())))}
                 {button("saveScreenshotButton", "Copy screenshot to clipboard", "fa-image far", Box::new(move || ui.notify("Screenshots are not ported yet".into())))}
@@ -847,10 +854,10 @@ fn Footer() -> impl IntoView {
             </Show>
             <div class="footerBottom" class:faded=focus>
                 <div class="footerLinks">
-                    <button type="button" class="textButton" on:click=move |_| ui.notify("Contact is not ported yet".into())>
+                    <button type="button" class="textButton" on:click=move |_| crate::modals::show(crate::modals::ModalId::Contact)>
                         <i class="fa-envelope fas fa-fw"></i>"contact"
                     </button>
-                    <button type="button" class="textButton" on:click=move |_| ui.notify("Support is not ported yet".into())>
+                    <button type="button" class="textButton" on:click=move |_| crate::modals::show(crate::modals::ModalId::Support)>
                         <i class="fa-donate fas fa-fw"></i>"support"
                     </button>
                     {link("github", "fa-code fas", "https://github.com/monkeytypegame/monkeytype")}

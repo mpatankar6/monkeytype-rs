@@ -1,3 +1,4 @@
+#![allow(unused_parens)] // the view! macro needs parentheses around complex attribute values
 //! Port of `components/modals/SimpleModal.tsx` on `AnimatedModal.tsx`:
 //! a title, optional text, an optional input and a submit button.
 
@@ -17,14 +18,14 @@ pub struct SimpleInput {
 pub struct SimpleModalConfig {
     pub title: String,
     pub text: Option<String>,
-    pub input: Option<SimpleInput>,
+    pub inputs: Vec<SimpleInput>,
     pub button_text: String,
     /// A line above the input computed from its value (`text-xs`).
     pub live: Option<Arc<dyn Fn(&str) -> String + Send + Sync>>,
     /// HTML under the input (`text-xs`).
     pub note_html: Option<String>,
-    /// Called with the input's value (empty without an input).
-    pub on_submit: Arc<dyn Fn(String) + Send + Sync>,
+    /// Called with the inputs' values, in order.
+    pub on_submit: Arc<dyn Fn(Vec<String>) + Send + Sync>,
 }
 
 /// `showSimpleModal(...)`.
@@ -56,14 +57,14 @@ pub fn show(config: SimpleModalConfig) {
 #[component]
 pub fn SimpleModal() -> impl IntoView {
     let state = use_context::<SimpleModalState>().unwrap();
-    let value = RwSignal::new(String::new());
+    let values = RwSignal::new(Vec::<String>::new());
     let input_ref: NodeRef<html::Input> = NodeRef::new();
     let modal_ref: NodeRef<html::Div> = NodeRef::new();
     let close = move || state.0.set(None);
     // beforeShow: reset the form; focusFirstInput
     Effect::new(move |_| {
         if let Some(cfg) = state.0.get() {
-            value.set(cfg.input.as_ref().map(|i| i.init.clone()).unwrap_or_default());
+            values.set(cfg.inputs.iter().map(|i| i.init.clone()).collect());
             let _ = set_timeout(
                 move || {
                     if let Some(i) = input_ref.get_untracked() {
@@ -80,7 +81,7 @@ pub fn SimpleModal() -> impl IntoView {
     let submit = move || {
         if let Some(cfg) = state.0.get_untracked() {
             close();
-            (cfg.on_submit)(value.get_untracked());
+            (cfg.on_submit)(values.get_untracked());
         }
     };
     view! {
@@ -96,22 +97,26 @@ pub fn SimpleModal() -> impl IntoView {
                             {(!title.is_empty()).then(|| view! { <div class="modalTitle">{title}</div> })}
                             <form class="simpleModalForm" on:submit=move |e: ev::SubmitEvent| { e.prevent_default(); submit(); }>
                                 {cfg.text.clone().map(|t| view! { <div class="modalText">{t}</div> })}
-                                {cfg.live.clone().map(|f| view! { <div class="modalSmall">{move || f(&value.get())}</div> })}
-                                {cfg.input.clone().map(|i| {
-                                    let field = view! {
-                                        <input class="input" type=if i.number { "number" } else { "text" }
-                                            placeholder=i.placeholder.clone() node_ref=input_ref
-                                            prop:value=move || value.get()
-                                            on:input=move |e| value.set(event_target_value(&e))/>
-                                    };
-                                    view! {
-                                        <div class="modalInputs">
-                                            {match i.label.clone() {
+                                {cfg.live.clone().map(|f| view! {
+                                    <div class="modalSmall">{move || f(&values.with(|v| v.first().cloned().unwrap_or_default()))}</div>
+                                })}
+                                {(!cfg.inputs.is_empty()).then(|| view! {
+                                    <div class="modalInputs">
+                                        {cfg.inputs.clone().into_iter().enumerate().map(|(n, i)| {
+                                            let value = move || values.with(|v| v.get(n).cloned().unwrap_or_default());
+                                            let field = view! {
+                                                <input class="input" type=if i.number { "number" } else { "text" }
+                                                    placeholder=i.placeholder.clone()
+                                                    node_ref=(if n == 0 { input_ref } else { NodeRef::new() })
+                                                    prop:value=value
+                                                    on:input=move |e| { let t = event_target_value(&e); values.update(|v| if let Some(x) = v.get_mut(n) { *x = t }) }/>
+                                            };
+                                            match i.label.clone() {
                                                 Some(l) => view! { <label class="modalLabel"><div>{l}</div>{field}</label> }.into_any(),
                                                 None => field.into_any(),
-                                            }}
-                                        </div>
-                                    }
+                                            }
+                                        }).collect_view()}
+                                    </div>
                                 })}
                                 {cfg.note_html.clone().map(|h| view! { <div class="modalSmall" inner_html=h></div> })}
                                 <button type="submit" class="button fullWidth">{cfg.button_text.clone()}</button>

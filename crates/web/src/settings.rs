@@ -650,7 +650,7 @@ pub fn SettingsPage() -> impl IntoView {
                 crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
                     title: "Are you sure?".into(),
                     text: None,
-                    input: None,
+                    inputs: vec![],
                     button_text: "reset".into(),
                     live: None,
                     note_html: None,
