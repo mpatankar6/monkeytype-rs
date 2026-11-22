@@ -62,6 +62,69 @@ pub fn slim_select_with(
     selected: impl Fn() -> Vec<String> + Copy + Send + Sync + 'static,
     on_change: impl Fn(Vec<String>) + Copy + Send + Sync + 'static,
 ) -> AnyView {
+    slim_select_full(data, multiple, min_selected, placeholder, show_search, SsExtra::default(), selected, on_change)
+}
+
+/// Settings of upstream's `SlimSelect.tsx` wrapper for multiple selects.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SsExtra {
+    /// `maxValuesShown`: more selected values show as "{n} selected".
+    pub max_values_shown: Option<usize>,
+    /// `addAllOption`: an "all" option that selects (or clears) everything,
+    /// shown alone while everything is selected.
+    pub add_all_option: bool,
+}
+
+/// `<SlimSelect>` with all of the wrapper's settings.
+#[allow(clippy::too_many_arguments)]
+pub fn slim_select_full(
+    data: Arc<SsData>,
+    multiple: bool,
+    min_selected: usize,
+    placeholder: Option<&'static str>,
+    show_search: bool,
+    extra: SsExtra,
+    selected: impl Fn() -> Vec<String> + Copy + Send + Sync + 'static,
+    on_change: impl Fn(Vec<String>) + Copy + Send + Sync + 'static,
+) -> AnyView {
+    let add_all = extra.add_all_option && multiple;
+    let all_values: Arc<Vec<String>> = Arc::new(data.all().into_iter().map(|o| o.value.clone()).collect());
+    let data = match (&*data, add_all) {
+        (SsData::Flat(opts), true) => {
+            let mut with_all = vec![SsOption { text: "all".into(), value: "all".into() }];
+            with_all.extend(opts.iter().cloned());
+            Arc::new(SsData::Flat(with_all))
+        }
+        _ => data,
+    };
+    let all_values = StoredValue::new(all_values);
+    let everything = move |sel: &[String]| add_all && all_values.with_value(|a| !a.is_empty() && a.iter().all(|v| sel.contains(v)));
+    // the "all" option handling (handleAllSelection)
+    let user_selected = selected;
+    let user_change = on_change;
+    let selected = move || -> Vec<String> {
+        let sel = user_selected();
+        if everything(&sel) {
+            std::iter::once("all".to_string()).chain(sel).collect()
+        } else {
+            sel
+        }
+    };
+    let on_change = move |new: Vec<String>| {
+        if !add_all {
+            return user_change(new);
+        }
+        let before = user_selected();
+        let had_all = everything(&before);
+        let has_all = new.iter().any(|v| v == "all");
+        if has_all && !had_all {
+            user_change(all_values.with_value(|a| a.as_ref().clone()));
+        } else if !has_all && had_all {
+            user_change(Vec::new());
+        } else {
+            user_change(new.into_iter().filter(|v| v != "all").collect());
+        }
+    };
     // slim-select's store selects the first option when a single select's
     // value matches none of them
     let first_value = data.all().first().map(|o| o.value.clone());
@@ -252,9 +315,19 @@ pub fn slim_select_with(
     };
 
     let values = move || {
-        let sel = selected();
+        let mut sel = selected();
         if multiple && sel.is_empty() && let Some(p) = placeholder {
             return view! { <div class="ss-placeholder">{p}</div> }.into_any();
+        }
+        if add_all && sel.first().is_some_and(|v| v == "all") {
+            sel.truncate(1);
+        }
+        if multiple && extra.max_values_shown.is_some_and(|max| sel.len() > max) {
+            // maxValuesMessage
+            return view! {
+                <div class="ss-value"><div class="ss-value-text">{format!("{} selected", sel.len())}</div></div>
+            }
+            .into_any();
         }
         if multiple {
             sel.into_iter()

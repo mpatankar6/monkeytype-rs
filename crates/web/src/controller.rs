@@ -268,15 +268,121 @@ fn load_config() -> Config {
         .unwrap_or_default()
 }
 
+thread_local! {
+    /// The config as last saved, to find the keys a change touched.
+    static SAVED_CONFIG: std::cell::RefCell<Option<serde_json::Map<String, serde_json::Value>>> = const { std::cell::RefCell::new(None) };
+    /// Set while applying the server's config, which must not be sent back.
+    static NO_DB_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `saveToLocalStorage`: persist, and queue the changed keys for the
+/// signed-in user's server config (`saveToDatabase`).
 fn save_config(config: &Config) {
     if let (Some(s), Ok(j)) = (local_storage(), serde_json::to_string(config)) {
         let _ = s.set_item(CONFIG_KEY, &j);
     }
+    let Ok(serde_json::Value::Object(now)) = serde_json::to_value(config) else { return };
+    let before = SAVED_CONFIG.with(|c| c.borrow_mut().replace(now.clone()));
+    if NO_DB_SYNC.with(|n| n.get()) {
+        return;
+    }
+    let Some(before) = before else { return };
+    let changes: serde_json::Map<_, _> = now.into_iter().filter(|(k, v)| before.get(k) != Some(v)).collect();
+    crate::account::queue_config_changes(changes);
+}
+
+/// `RemoteConfig.applyFromServer`: the user's saved config (or the
+/// defaults when there is none) replaces the local one.
+pub fn apply_remote_config(remote: &serde_json::Value) {
+    let cfg = if remote.is_object() {
+        // migrateConfig: start from the defaults so missing keys get them
+        let mut merged = serde_json::to_value(Config::default()).unwrap_or_default();
+        if let (Some(m), Some(r)) = (merged.as_object_mut(), remote.as_object()) {
+            for (k, v) in r {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value::<Config>(merged).unwrap_or_default()
+    } else {
+        Config::default()
+    };
+    let same = with(|c| c.session.config == cfg).unwrap_or(true);
+    if same {
+        return;
+    }
+    NO_DB_SYNC.with(|n| n.set(true));
+    with(|c| {
+        c.session.config = cfg;
+        save_config(&c.session.config);
+        c.ui.config.set(c.session.config.clone());
+    });
+    NO_DB_SYNC.with(|n| n.set(false));
+    load_layout();
+    if current_page() == Page::Test {
+        restart(RestartOptions::default());
+    }
+}
+
+/// `isAuthenticated()` for the test: signed-out results are not saved.
+/// The app's view model, once booted.
+pub fn ui() -> Option<Ui> {
+    with(|c| c.ui)
+}
+
+/// `getActiveTags()` for the test: saved with the result.
+pub fn set_active_tags(ids: Vec<String>) {
+    with(|c| c.session.active_tags = ids);
+}
+
+/// `PaceCaret.init()` after the active tags change.
+pub fn reinit_pace_caret() {
+    with(|c| {
+        use engine::config::PaceCaret;
+        if matches!(c.session.config.pace_caret, PaceCaret::Average | PaceCaret::TagPb | PaceCaret::Daily) && !c.ui.test_active.get_untracked() {
+            let sources = c.pace_sources();
+            let pace_repeat = c.session.is_pace_repeat;
+            let _ = c.pace.init(&c.session.config, pace_repeat, &sources);
+        }
+    });
+}
+
+/// The config as JSON.
+pub fn config_json() -> serde_json::Value {
+    with(|c| serde_json::to_value(&c.session.config).unwrap_or_default()).unwrap_or_default()
+}
+
+/// `applyConfig(config)`: missing keys get their defaults; the changes are
+/// saved (and synced to the server).
+pub fn apply_config(config: &serde_json::Value) {
+    let mut merged = serde_json::to_value(Config::default()).unwrap_or_default();
+    if let (Some(m), Some(r)) = (merged.as_object_mut(), config.as_object()) {
+        for (k, v) in r {
+            m.insert(k.clone(), v.clone());
+        }
+    }
+    let cfg = serde_json::from_value::<Config>(merged).unwrap_or_default();
+    with(|c| {
+        c.session.config = cfg;
+        save_config(&c.session.config);
+        c.ui.config.set(c.session.config.clone());
+    });
+    load_layout();
+}
+
+pub fn set_authenticated(authenticated: bool) {
+    with(|c| c.session.is_authenticated = authenticated);
+}
+
+pub fn current_page() -> Page {
+    with(|c| c.ui.page.get_untracked()).unwrap_or(Page::Test)
 }
 
 /// Start the app: build the session and the first test.
 pub fn boot(ui: Ui) {
     let config = load_config();
+    if let Ok(serde_json::Value::Object(m)) = serde_json::to_value(&config) {
+        SAVED_CONFIG.with(|c| *c.borrow_mut() = Some(m));
+    }
     ui.config.set(config.clone());
     let mut session = TestSession::new(config, Box::new(MathRandom));
     session.set_date_offset(date_now() - perf_now());
@@ -315,7 +421,17 @@ pub fn boot(ui: Ui) {
     load_layout();
     // a direct load of /settings: open it once the first test is ready
     let initial = window().location().pathname().ok().unwrap_or_default();
-    if initial != "/settings" && initial != "/about" {
+    crate::account::init();
+    let initial_page = match initial.as_str() {
+        "/settings" => Some(Page::Settings),
+        "/about" => Some(Page::About),
+        "/login" => Some(Page::Login),
+        "/account" => Some(Page::Account),
+        "/leaderboards" => Some(Page::Leaderboards),
+        p if p == "/profile" || p.starts_with("/profile/") => Some(crate::profile::set_from_path(p)),
+        _ => None,
+    };
+    if initial_page.is_none() {
         ROUTE_READY.with(|r| r.set(true));
     } else {
         wasm_bindgen_futures::spawn_local(async move {
@@ -325,7 +441,7 @@ pub fn boot(ui: Ui) {
                     break;
                 }
             }
-            show_page(if initial == "/about" { Page::About } else { Page::Settings });
+            show_page(initial_page.unwrap_or(Page::Settings));
             ROUTE_READY.with(|r| r.set(true));
         });
     }
@@ -338,14 +454,27 @@ thread_local! {
 
 /// The router: `/` for the test (and its result), `/settings`.
 pub fn sync_url(page: Page) {
+    let profile_path;
     let path = match page {
         Page::Settings => "/settings",
         Page::About => "/about",
+        Page::Login => "/login",
+        Page::Account => "/account",
+        Page::Leaderboards => "/leaderboards",
+        Page::ProfileSearch => "/profile",
+        Page::Profile => {
+            profile_path = format!("/profile/{}", js_sys::encode_uri_component(&crate::profile::current_name()));
+            profile_path.as_str()
+        }
         Page::Test | Page::Result => "/",
     };
     let title = match page {
         Page::Settings => "Settings | Monkeytype",
         Page::About => "About | Monkeytype",
+        Page::Login => "Login | Monkeytype",
+        Page::Account => "Account | Monkeytype",
+        Page::Leaderboards => "Leaderboards | Monkeytype",
+        Page::ProfileSearch | Page::Profile => "Profile | Monkeytype",
         Page::Test | Page::Result => "Monkeytype | A minimalistic, customizable typing test",
     };
     if let Some(doc) = window().document() {
@@ -367,6 +496,13 @@ pub fn on_popstate() {
     match window().location().pathname().ok().as_deref() {
         Some("/settings") => show_settings(),
         Some("/about") => show_page(Page::About),
+        Some("/login") => show_page(Page::Login),
+        Some("/account") => show_page(Page::Account),
+        Some("/leaderboards") => show_page(Page::Leaderboards),
+        Some(p) if p == "/profile" || p.starts_with("/profile/") => {
+            let page = crate::profile::set_from_path(p);
+            show_page(page)
+        }
         _ => show_test(),
     }
 }
@@ -458,6 +594,12 @@ pub fn show_settings() {
 
 /// Leave the test for another page (`leaveTestPage`).
 pub fn show_page(page: Page) {
+    // the routes' auth guards
+    let page = match page {
+        Page::Login if crate::account::is_authenticated() => Page::Account,
+        Page::Account if !crate::account::is_authenticated() && !crate::account::is_loading() => Page::Login,
+        p => p,
+    };
     with(|c| {
         c.stop_timer();
         c.session.stop(perf_now());
@@ -678,7 +820,7 @@ impl Controller {
         self.ui.words_have_numbers.set(self.session.words_have_numbers);
         self.pace_reset();
         if r.is_ok() {
-            let sources = engine::pace_caret::PaceSources::default();
+            let sources = self.pace_sources();
             let pace_repeat = self.session.is_pace_repeat;
             let _ = self.pace.init(&self.session.config, pace_repeat, &sources);
         }
@@ -1179,6 +1321,32 @@ impl Controller {
         }
     }
 
+    /// `getLocalPB` and `getActiveTagsPB` for the pace caret (the results
+    /// based sources are not loaded here).
+    fn pace_sources(&self) -> engine::pace_caret::PaceSources {
+        let cfg = &self.session.config;
+        let mode = serde_json::to_value(cfg.mode).ok().and_then(|m| m.as_str().map(String::from)).unwrap_or_default();
+        let mode2 = cfg.mode2(None);
+        let language = cfg.language.clone();
+        let difficulty = cfg.difficulty.as_str().to_string();
+        let key = crate::tags::PbKey {
+            mode: &mode,
+            mode2: &mode2,
+            punctuation: cfg.punctuation,
+            numbers: cfg.numbers,
+            language: &language,
+            difficulty: &difficulty,
+            lazy_mode: cfg.lazy_mode,
+        };
+        let pb_wpm = crate::account::get().and_then(|a| {
+            a.user.with_untracked(|u| {
+                let list = u.as_ref()?["personalBests"][&mode][&mode2].as_array()?.clone();
+                list.iter().find(|pb| crate::tags::matches_pb_pub(pb, &key)).and_then(|pb| pb["wpm"].as_f64())
+            })
+        });
+        engine::pace_caret::PaceSources { pb_wpm, tag_pb_wpm: crate::tags::active_tags_pb(&key), ..Default::default() }
+    }
+
     fn show_result(&mut self, outcome: FinishOutcome) {
         let fmt = Formatting {
             typing_speed_unit: self.session.config.typing_speed_unit,
@@ -1188,6 +1356,16 @@ impl Controller {
         self.pace.set_last_test_wpm(outcome.result.wpm, pace_repeat);
         let mut vm = ResultVm::from_outcome(&outcome, &self.session.config, fmt);
         update_long_text_progress(self, &outcome.event_log);
+        self.ui.can_retry_saving.set(false);
+        self.ui.crown.set(crate::account::initial_crown(&outcome.result, outcome.dont_save, fmt));
+        if let Some(t) = crate::tags::state() {
+            let pb_allowed = !outcome.dont_save && crate::account::pb_eligible(&outcome.result);
+            t.result_tags.set(crate::tags::result_tags(&outcome.result, pb_allowed, fmt));
+            t.result_id.set(String::new());
+        }
+        if !outcome.dont_save {
+            crate::account::save_result(&outcome.result, self.session.config.result_saving);
+        }
         // TodayTracker.addSeconds(testDuration - afkDuration) / getString()
         self.today_seconds += outcome.result.test_duration - outcome.result.afk_duration as f64;
         vm.time_today = format!(

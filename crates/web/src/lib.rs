@@ -1,16 +1,21 @@
 //! Browser front end for the Monkeytype port.
 
 mod about;
+mod account;
+mod account_page;
 mod app;
 mod commandline;
 mod controller;
 mod keymap;
+mod leaderboards;
 mod modals;
+mod profile;
 mod screenshot;
 mod settings;
 mod simple_modal;
 mod slim_select;
 mod sound;
+mod tags;
 mod view_model;
 
 use wasm_bindgen::prelude::wasm_bindgen;

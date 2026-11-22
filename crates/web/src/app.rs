@@ -95,6 +95,11 @@ fn document() -> web_sys::Document {
 pub fn App() -> impl IntoView {
     let ui = Ui::new();
     provide_context(ui);
+    let account = crate::account::Account::new();
+    account.register(ui);
+    provide_context(account);
+    crate::tags::init();
+    crate::profile::init();
 
     Effect::new(move |_| apply_theme(&ui.config.with(|c| c.theme.clone())));
     // Funbox.tsx: body classes and funbox stylesheets
@@ -244,6 +249,11 @@ pub fn App() -> impl IntoView {
                     Page::Result => view! { <ResultPage/> }.into_any(),
                     Page::Settings => view! { <crate::settings::SettingsPage/> }.into_any(),
                     Page::About => view! { <crate::about::AboutPage/> }.into_any(),
+                    Page::Login => view! { <crate::account::LoginPage/> }.into_any(),
+                    Page::Account => view! { <crate::account_page::AccountPage/> }.into_any(),
+                    Page::Leaderboards => view! { <crate::leaderboards::LeaderboardPage/> }.into_any(),
+                    Page::Profile => view! { <crate::profile::ProfilePage/> }.into_any(),
+                    Page::ProfileSearch => view! { <crate::profile::ProfileSearchPage/> }.into_any(),
                 }}
             </main>
             <Footer/>
@@ -253,6 +263,8 @@ pub fn App() -> impl IntoView {
             <CustomBackground/>
             <crate::simple_modal::SimpleModal/>
             <crate::modals::Modals/>
+            <crate::tags::TagModals/>
+            <crate::profile::EditProfileModal/>
             <ScrollToTop/>
             // Overlays.tsx: the touch-device command line button
             <button type="button" id="commandLineMobileButton" tabindex="-1" on:click=move |_| cl.show()>
@@ -314,12 +326,12 @@ fn Header() -> impl IntoView {
             </button>
             <nav class="nav">
                 <button class="textButton navButton" aria-label="test" data-nav-item="test" on:click=move |_| controller::show_test()><i class="fas fa-fw fa-keyboard"></i></button>
-                <button class="textButton navButton" aria-label="leaderboards" data-nav-item="leaderboards" on:click=move |_| ui.notify("Leaderboards are not ported yet".into())><i class="fas fa-fw fa-crown"></i></button>
+                <button class="textButton navButton" aria-label="leaderboards" data-nav-item="leaderboards" on:click=move |_| controller::show_page(Page::Leaderboards)><i class="fas fa-fw fa-crown"></i></button>
                 <button class="textButton navButton" aria-label="about" data-nav-item="about" on:click=move |_| controller::show_page(Page::About)><i class="fas fa-fw fa-info"></i></button>
                 <button class="textButton navButton" aria-label="settings" data-nav-item="settings" on:click=move |_| controller::show_settings()><i class="fas fa-fw fa-cog"></i></button>
                 <div class="grow"></div>
                 <button class="textButton navButton" aria-label="notifications" data-nav-item="alerts"><i class="fas fa-fw fa-bell"></i></button>
-                <button class="textButton navButton" aria-label="account" data-nav-item="login" on:click=move |_| ui.notify("Accounts are not ported yet".into())><i class="fa-user far fa-fw"></i></button>
+                <crate::account::NavAccount/>
             </nav>
         </header>
     }
@@ -520,6 +532,12 @@ fn TestModesNotice() -> impl IntoView {
                 t(|c| format!("emulating {}", c.layout.replace('_', " "))), Some("layout"))}
             {notice(s(|c| c.opposite_shift_mode != OppositeShiftMode::Off), Some("fa-exchange-alt"), "",
                 t(|c| format!("opposite shift{}", if c.opposite_shift_mode == OppositeShiftMode::Keymap { " (keymap)" } else { "" })), Some("oppositeShiftMode"))}
+            {move || crate::tags::active_tags_text().map(|(text, icon)| view! {
+                <button type="button" class="textButton notice " on:click=move |_| cl.show_subgroup(ui, "tags")>
+                    <i class=format!("{icon} fas")></i>
+                    {text}
+                </button>
+            })}
         </div>
     }
 }
@@ -728,9 +746,38 @@ fn screenshot_date() -> String {
     )
 }
 
+/// `Crown` in `ResultMainStats.tsx`.
+#[component]
+fn ResultCrown() -> impl IntoView {
+    use crate::account::CrownKind;
+    let ui = use_context::<Ui>().unwrap();
+    move || {
+        ui.crown.get().map(|c| {
+            let kind = match c.kind {
+                CrownKind::Normal => "normal",
+                CrownKind::Pending => "pending",
+                CrownKind::Ineligible => "ineligible",
+                CrownKind::Error => "error",
+                CrownKind::Warning => "warning",
+            };
+            let shown = |k: bool| if k { "" } else { "faded" };
+            view! {
+                <div class=format!("crown {kind}") aria-label=c.text.clone() data-balloon-pos="up"
+                    data-balloon-length=(c.wide.then_some("medium"))>
+                    <i class=format!("fas fa-question {}", shown(c.kind == CrownKind::Error))></i>
+                    <i class=format!("fas fa-crown {}", shown(!matches!(c.kind, CrownKind::Error | CrownKind::Warning)))></i>
+                    <i class=format!("fas fa-slash slash {}", shown(c.kind == CrownKind::Ineligible))></i>
+                    <i class=format!("fas fa-exclamation-triangle {}", shown(c.kind == CrownKind::Warning))></i>
+                </div>
+            }
+        })
+    }
+}
+
 #[component]
 fn ResultPage() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
+    let account = use_context::<crate::account::Account>().unwrap();
     let history_open = RwSignal::new(ui.result.with_untracked(|r| r.as_ref().is_some_and(|r| r.show_history)));
     Effect::new(move |_| {
         if let Some(show) = ui.result.with(|r| r.as_ref().map(|r| r.show_history)) {
@@ -775,7 +822,7 @@ fn ResultPage() -> impl IntoView {
                     <div class="resultTop">
                         <div class="mainStats">
                             <div class="resultStat main">
-                                <div class="label">{r.unit.clone()}</div>
+                                <div class="label wpmLabel"><div>{r.unit.clone()}</div><ResultCrown/></div>
                                 <div class="value">{r.wpm.clone()}</div>
                             </div>
                             <div class="resultStat main">
@@ -789,6 +836,7 @@ fn ResultPage() -> impl IntoView {
                         <div class="resultStat secondary">
                             <div class="label">"test type"</div>
                             <div class="text">{r.test_type.iter().enumerate().map(|(i, t)| view! { {(i > 0).then(|| view! { <br/> })}{t.clone()} }).collect_view()}</div>
+                            <crate::tags::ResultTags/>
                         </div>
                         {(!r.other.is_empty()).then(|| view! {
                             <div class="resultStat secondary">
@@ -894,8 +942,15 @@ fn ResultPage() -> impl IntoView {
                             <span>"monkeytype.com"</span>
                         </div>
                     </Show>
-                    <div class="loginPrompt" class:hidden=move || ui.screenshotting.get()>
-                        <a href="#" on:click=move |e: ev::MouseEvent| { e.prevent_default(); ui.notify("Accounts are not ported yet".into()); }>"Sign in"</a>
+                    <Show when=move || ui.can_retry_saving.get()>
+                        <div class="retrySaving">
+                            <button type="button" class="button" id="retrySavingResultButton" on:click=move |_| crate::account::retry_saving_result()>
+                                <i class="fa-redo fas"></i>"Retry saving result"
+                            </button>
+                        </div>
+                    </Show>
+                    <div class="loginPrompt" class:hidden=move || ui.screenshotting.get() || account.user.with(Option::is_some)>
+                        <a href="/login" on:click=move |e: ev::MouseEvent| { e.prevent_default(); controller::show_page(Page::Login); }>"Sign in"</a>
                         " to save your result"
                     </div>
                 </div>
@@ -1087,22 +1142,28 @@ fn Notifications() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
     view! {
         <div id="notifications" data-ui-element="notifications">
-            <Show when=move || ui.notifications.with(|n| n.iter().filter(|(_, _, e)| *e).count() > 1)>
+            <Show when=move || ui.notifications.with(|n| n.iter().filter(|(_, _, l)| *l == 2).count() > 1)>
                 <button type="button" class="clearAll" on:click=move |_| ui.notifications.set(Vec::new())>
                     <i class="fa-times fas"></i>"Clear all"
                 </button>
             </Show>
             <For each=move || ui.notifications.get() key=|(id, _, _)| *id let:n>
                 {
-                    let (id, message, error) = n;
+                    let (id, message, level) = n;
+                    let error = level == 2;
+                    let (icon, title) = match level {
+                        1 => ("fa-check-circle fas", "Success"),
+                        2 => ("fa-times-circle fas", "Error"),
+                        _ => ("fa-info-circle fas", "Notice"),
+                    };
                     view! {
                         <div class="notificationWrap" class:hidden=move || ui.test_active.get()>
-                            <div class="notification" class:error=error class:notice=!error
+                            <div class="notification" class:error=error class:success=level == 1 class:notice=level == 0
                                 on:click=move |_| ui.notifications.update(|v| v.retain(|(i, _, _)| *i != id))>
                                 <div class="inner">
                                     <div class="title">
-                                        <i class=if error { "fa-times-circle fas" } else { "fa-info-circle fas" }></i>
-                                        {if error { "Error" } else { "Notice" }}
+                                        <i class=icon></i>
+                                        {title}
                                     </div>
                                     <div>{message}</div>
                                 </div>
@@ -1235,6 +1296,24 @@ fn CommandLine() -> impl IntoView {
                 cl.hide(ui);
                 controller::toggle_funbox(name);
             }
+            crate::commandline::Action::ToggleTag(id) => match id {
+                Some(id) => crate::tags::toggle_tag_active(&id),
+                None => crate::tags::set_active_tags(Vec::new()),
+            },
+            crate::commandline::Action::CreateTag => {
+                cl.hide(ui);
+                crate::tags::show_add_tag_modal();
+            }
+            crate::commandline::Action::ApplyPreset(id) => {
+                cl.hide(ui);
+                crate::tags::apply_preset(&id);
+            }
+            crate::commandline::Action::CreatePreset => {
+                cl.hide(ui);
+                if let Some(s) = crate::tags::state() {
+                    s.modal.set(Some(crate::tags::TagModal::AddPreset));
+                }
+            }
             crate::commandline::Action::Input { key, display } => {
                 let current = crate::commandline::current_value_string(&ui.config.get_untracked(), &key);
                 cl.input_mode.set(Some((key, display)));
@@ -1333,7 +1412,7 @@ fn CommandLine() -> impl IntoView {
                                 let parent = c.parent.clone().unwrap_or_default();
                                 let is_row_active = move || cl.active.get() == i;
                                 let color = move || if is_row_active() { "textBg" } else { "textSub" };
-                                let is_config = matches!(c.action, crate::commandline::Action::Set { .. } | crate::commandline::Action::ToggleFunbox(_));
+                                let is_config = matches!(c.action, crate::commandline::Action::Set { .. } | crate::commandline::Action::ToggleFunbox(_) | crate::commandline::Action::ToggleTag(Some(_)));
                                 // CommandIcon: in list mode the leading icon is the active check
                                 let use_check = !single && is_config;
                                 let fa = c.fa.clone().unwrap_or_else(|| "fa-chevron-right".into());

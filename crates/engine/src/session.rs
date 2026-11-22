@@ -305,6 +305,8 @@ pub struct TestSession {
     shared_rng: crate::funbox::active::SharedRandom,
     /// `test/weak-spot.ts` scores (kept across tests, like upstream's module state).
     pub weak_spot: std::rc::Rc<std::cell::RefCell<crate::weak_spot::WeakSpot>>,
+    /// The active tags' ids (`getActiveTags()`), saved with the result.
+    pub active_tags: Vec<String>,
 
     pub active_word_index: usize,
 
@@ -361,6 +363,7 @@ impl TestSession {
             rng: Box::new(shared_rng.clone()),
             shared_rng,
             weak_spot: Default::default(),
+            active_tags: Vec::new(),
             config,
             custom_text: CustomTextSettings::default(),
             quotes: QuotesController::default(),
@@ -1457,7 +1460,7 @@ impl TestSession {
                 limit_value: self.custom_text.limit_value,
             }),
             quote_group: self.generator.current_quote.as_ref().map(|q| q.group as i64),
-            tags: Vec::new(),
+            tags: self.active_tags.clone(),
             punctuation: self.config.punctuation,
             numbers: self.config.numbers,
             lazy_mode: self.config.lazy_mode,

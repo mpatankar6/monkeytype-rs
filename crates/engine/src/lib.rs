@@ -7,6 +7,8 @@ pub mod events;
 pub mod hangul;
 pub mod js;
 pub mod lz;
+pub mod object_hash;
+pub mod xp;
 pub mod numbers;
 pub mod strings;
 pub mod result;

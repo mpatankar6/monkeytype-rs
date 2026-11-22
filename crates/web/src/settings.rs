@@ -635,6 +635,19 @@ pub fn SettingsPage() -> impl IntoView {
             .into_any()
     };
 
+    // `<Show when={isAuthenticated()}>`: Tags.tsx and Presets.tsx
+    let account = use_context::<crate::account::Account>().unwrap();
+    let signed_in = move || account.user.with(Option::is_some);
+    let account_row = move |key: &'static str, title: &'static str, icon: &'static str, desc: &'static str, inputs: fn() -> AnyView| {
+        view! {
+            <Show when=signed_in>
+                {setting_row(key.into(), title.into(), icon.into(), view! { {desc} }.into_any(), Some(inputs()), None, search,
+                    format!("{title} {desc}").to_lowercase())}
+            </Show>
+        }
+        .into_any()
+    };
+
     // SettingsPage.tsx: the reset settings SearchableSetting
     let reset_row = move || -> AnyView {
         let desc = view! {
@@ -734,6 +747,13 @@ pub fn SettingsPage() -> impl IntoView {
             </div>
             <div class="sections" class:searching=searching>
                 {section("behavior", "behavior", vec![
+                    account_row("tags", "tags", "fa-tags",
+                        "With tags, you can compare how fast you're typing in different situations. You can see your active tags above the test words. They will remain active until you deactivate them, or refresh the page.",
+                        || crate::tags::tags_setting_inputs().into_any()),
+                    account_row("presets", "presets", "fa-sliders-h",
+                        "Create settings presets that can be applied with one click. Remember to edit your preset if you make any changes - they don't save on their own.",
+                        || crate::tags::presets_setting_inputs().into_any()),
+                    view! { <Show when=signed_in>{auto("resultSaving", false)}</Show> }.into_any(),
                     auto("difficulty", false), auto("quickRestart", false), auto("repeatQuotes", false), auto("blindMode", false),
                     auto("alwaysShowWordsHistory", false), auto("singleListCommandLine", false),
                     with_custom("minSpeed", "min speed", "minWpm", "minWpmCustomSpeed"),

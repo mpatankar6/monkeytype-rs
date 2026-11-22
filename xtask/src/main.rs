@@ -1,5 +1,6 @@
 //! Project build tool: `cargo xtask build [--debug]` and `cargo xtask serve [--debug] [port]`.
-//! Replaces Trunk so nothing has to be installed globally.
+//! Replaces Trunk so nothing has to be installed globally. `serve` runs the
+//! API server from `crates/server` in front of the built app.
 
 use std::{
     env, fs,
@@ -60,32 +61,14 @@ fn build(release: bool) -> PathBuf {
     dist
 }
 
+/// The API server (`crates/server`) with the built app; the database is
+/// `monkeytype.db` at the repository root.
 fn serve(dist: &Path, port: u16) {
-    let server = tiny_http::Server::http(("127.0.0.1", port)).expect("could not bind port");
-    println!("serving on http://127.0.0.1:{port}");
-    for req in server.incoming_requests() {
-        let url = req.url().split('?').next().unwrap_or("/").trim_start_matches('/');
-        let rel = if url.is_empty() { "index.html" } else { url };
-        let mut path = dist.join(rel);
-        // Unknown paths fall back to index.html so client-side routes work.
-        if rel.contains("..") || !path.is_file() {
-            path = dist.join("index.html");
-        }
-        let mime = match path.extension().and_then(|e| e.to_str()) {
-            Some("html") => "text/html; charset=utf-8",
-            Some("js") => "text/javascript",
-            Some("wasm") => "application/wasm",
-            Some("css") => "text/css",
-            Some("json") => "application/json",
-            Some("svg") => "image/svg+xml",
-            Some("png") => "image/png",
-            Some("woff2") => "font/woff2",
-            Some("wav") => "audio/wav",
-            _ => "application/octet-stream",
-        };
-        let body = fs::read(&path).unwrap_or_default();
-        let header = tiny_http::Header::from_bytes("Content-Type", mime).unwrap();
-        let _ = req.respond(tiny_http::Response::from_data(body).with_header(header));
+    let db = root().join("monkeytype.db");
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    if let Err(e) = runtime.block_on(server::serve(dist.to_path_buf(), ([127, 0, 0, 1], port).into(), db)) {
+        eprintln!("server failed: {e}");
+        exit(1);
     }
 }
 

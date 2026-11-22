@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 wasm-bindgen-cli-support.workspace = true
-tiny_http = "0.12"
+server = { path = "../crates/server" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }

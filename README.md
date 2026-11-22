@@ -11,16 +11,29 @@ upstream's TypeScript, checked against upstream's own unit tests (ported to Rust
 [Leptos](https://leptos.dev) WebAssembly app that mirrors upstream's components, markup and
 styles. Pages were verified by measuring element positions side by side against monkeytype.com.
 
+Accounts run on a Rust port of upstream's backend (`crates/server`, [axum](https://github.com/tokio-rs/axum)):
+the same endpoints and request and response shapes as upstream's API contracts, served under
+`/api` next to the app. Two things differ from monkeytype.com: accounts are plain email and
+password instead of Firebase, and data is stored in SQLite instead of MongoDB and Redis, so the
+server is a single binary with nothing else to install.
+
 ## Run it
 
 Nothing is installed globally: the build is a project-local `xtask`, and `rust-toolchain.toml`
 pulls the nightly toolchain and the WebAssembly target on first build.
 
 ```bash
-cargo xtask serve           # release build, http://127.0.0.1:8080
+cargo xtask serve           # release build, app and API on http://127.0.0.1:8080
 cargo xtask serve --debug   # faster builds
 cargo xtask build           # just write dist/
 cargo test --workspace      # the test suite
+```
+
+`serve` keeps accounts and results in `monkeytype.db` at the repository root. To run the server
+on its own (for example in production), build it and point it at a built `dist/`:
+
+```bash
+cargo run --release -p server -- --dist dist --db monkeytype.db --port 8080 --host 0.0.0.0
 ```
 
 ## Layout
@@ -40,6 +53,14 @@ cargo test --workspace      # the test suite
 | `crates/web/src/controller.rs` | Glue between the engine and the page: restarts, layout, caret, routing. |
 | `crates/web/src/settings.rs` | The settings page, generated from upstream's config metadata. |
 | `crates/web/src/modals.rs`, `simple_modal.rs` | Upstream's modals. |
+| `crates/web/src/account.rs` | API client, sign in and up, result saving, config sync, login page, header account menu. |
+| `crates/web/src/account_page.rs` | The account page: profile, personal bests, activity calendar, filters, charts, stats, results table. |
+| `crates/web/src/tags.rs` | Tags and presets: the settings sections, the result screen's tags, their modals and command line lists. |
+| `crates/web/src/leaderboards.rs` | The leaderboards page: all-time, daily and weekly XP. |
+| `crates/web/src/profile.rs` | Public profiles, the profile lookup, the profile card shared with the account page, and profile editing. |
+| `crates/server` | The backend: auth, `/users`, `/results`, `/configs`, `/presets`, `/leaderboards`, `/configuration`, with upstream's result checks, personal bests, tag PBs, XP and streaks. |
+| `crates/engine/src/object_hash.rs`, `xp.rs` | The result signature (the `object-hash` package) and XP and levels, shared by client and server. |
+| `tools/tailwind` | Copies the Tailwind rules the ported pages use from monkeytype.com's stylesheet into `web/static/tailwind.css`. |
 | `crates/web/src/keymap.rs`, `slim_select.rs`, `about.rs` | Keymap, SlimSelect dropdown, about page. |
 | `web/static` | Upstream data and assets: languages, quotes, layouts, themes, sounds, fonts, Font Awesome. |
 | `tools/js-diff` | Runs upstream JS on random inputs to produce bit-exact fixtures. |
@@ -71,7 +92,8 @@ Ported:
   progress, the words filter and the custom generator), quote search, practice words, share test
   settings, test duration, word amount, contact, support, mobile test settings, and the generic
   simple modal.
-- **Other pages:** about page, URL routing (`/`, `/settings`, `/about`) with page titles, and
+- **Other pages:** about page, URL routing (`/`, `/settings`, `/about`, `/leaderboards`,
+  `/profile/:name`, ...) with page titles, and
   shared test settings links (`?testSettings=`), compatible with monkeytype.com's.
 - **Look and feel:** 187 themes (including the 52 with their own stylesheet), 43 fonts, Font
   Awesome 5.15.4 icons, notifications, footer, scroll-to-top, mobile layout.
@@ -80,11 +102,38 @@ Ported:
   funboxes work in the test.
 - **Storage:** config, custom text and saved custom texts are saved to localStorage in
   upstream's format.
+- **Accounts:** sign up and log in (upstream's login page, with its field checks and name
+  availability check), the header account button and menu, result saving with upstream's
+  server-side checks (signature, test length, result spacing, duplicates, key data), personal
+  bests and the result crown, XP and streaks, test activity, retrying a failed save, and syncing
+  your config to your account.
+- **Account page:** profile card with level and typing stats, personal best cards, activity
+  calendar, filters (date, advanced filters, current settings), history chart with averages and
+  the speed trend, histogram, daily activity chart, all-time and last 10 stats, CSV export, and
+  the sortable results table.
+- **Tags:** creating, renaming, clearing PBs and deleting tags, activating them (settings,
+  command line, the test page notice), tag PBs and crowns on the result screen, and editing a
+  result's tags from the result screen or the results table.
+- **Presets:** full and partial presets (setting groups), applying them from the settings page
+  or the command line, editing and deleting.
+- **Leaderboards:** all-time English time 15 and 60 (rebuilt every 15 minutes, like upstream),
+  daily (every language and mode upstream allows, today and yesterday) and weekly XP (this week
+  and last week), with your rank, "since you last checked", paging and the next update
+  countdown. Results count once an account has typed for the configured minimum (upstream's
+  live value: 2 hours).
+- **Profiles:** public profiles (`/profile/:name`) with bio, keyboard, socials, leaderboard
+  positions, personal bests and the activity calendar, the profile lookup, and editing your
+  profile.
 
 Not yet ported:
 
-- Accounts, saved results, leaderboards, and the about page's live stats: these need
-  Monkeytype's backend.
+- Account settings, custom themes, the account page's filter presets (the server endpoints are
+  ported), friends, the inbox, badges, reporting users, ape keys, the header XP bar animation,
+  the personal bests table and result graph modals, and the about page's live stats.
+- Daily leaderboard XP rewards (they arrive through the inbox).
+- Google and GitHub sign in, email verification, password reset emails and the sign-up captcha.
+- Upstream's anticheat module is closed source; like upstream in development mode, results are
+  saved without it.
 - In tape mode, right-to-left languages and removing words that scroll out of view.
 - Pseudolang word generation in the test (the generator itself is ported).
 - Version history and the custom theme editor.

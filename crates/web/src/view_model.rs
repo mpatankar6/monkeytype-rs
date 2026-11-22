@@ -13,6 +13,13 @@ pub enum Page {
     Result,
     Settings,
     About,
+    Login,
+    Account,
+    Leaderboards,
+    /// `/profile/:uidOrName` (the name is in `profile.rs`).
+    Profile,
+    /// `/profile`: the lookup.
+    ProfileSearch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -189,7 +196,8 @@ pub struct Ui {
     pub result: RwSignal<Option<ResultVm>>,
     pub config: RwSignal<Config>,
     /// `(id, message, is_error)`
-    pub notifications: RwSignal<Vec<(u32, String, bool)>>,
+    /// `(id, message, level)`: level 0 notice, 1 success, 2 error.
+    pub notifications: RwSignal<Vec<(u32, String, u8)>>,
     pub next_notification: RwSignal<u32>,
     /// `FileStorage` "LocalFontFamilyFile" (a data URL)
     pub local_font: RwSignal<Option<String>>,
@@ -213,6 +221,10 @@ pub struct Ui {
     pub screenshotting: RwSignal<bool>,
     /// `getCustomTextIndicator()`: the loaded saved text's name and whether it is long.
     pub custom_text_indicator: RwSignal<Option<(String, bool)>>,
+    /// `resultState.crown`.
+    pub crown: RwSignal<Option<crate::account::Crown>>,
+    /// `resultState.canRetrySaving`.
+    pub can_retry_saving: RwSignal<bool>,
 }
 
 impl Ui {
@@ -241,25 +253,32 @@ impl Ui {
             replay: RwSignal::new(None),
             screenshotting: RwSignal::new(false),
             custom_text_indicator: RwSignal::new(None),
+            crown: RwSignal::new(None),
+            can_retry_saving: RwSignal::new(false),
             preferred_font: RwSignal::new(None),
         }
     }
 
     /// `showNoticeNotification(message)`: gone after 3s.
     pub fn notify(&self, message: String) {
-        self.push_notification(message, false);
+        self.push_notification(message, 0);
+    }
+
+    /// `showSuccessNotification(message)`.
+    pub fn notify_success(&self, message: String) {
+        self.push_notification(message, 1);
     }
 
     /// `showErrorNotification(message)`: stays until clicked.
     pub fn notify_error(&self, message: String) {
-        self.push_notification(message, true);
+        self.push_notification(message, 2);
     }
 
-    fn push_notification(&self, message: String, error: bool) {
+    fn push_notification(&self, message: String, level: u8) {
         let id = self.next_notification.get_untracked();
         self.next_notification.set(id + 1);
-        self.notifications.update(|n| n.insert(0, (id, message, error)));
-        if error {
+        self.notifications.update(|n| n.insert(0, (id, message, level)));
+        if level == 2 {
             return;
         }
         let notifications = self.notifications;

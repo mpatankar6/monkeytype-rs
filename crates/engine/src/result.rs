@@ -221,7 +221,7 @@ pub struct ValidityContext {
 }
 
 /// JS `parseInt` on a mode2 string: leading integer, or NaN.
-fn parse_int(s: &str) -> f64 {
+pub fn parse_int(s: &str) -> f64 {
     let t = s.trim_start();
     let (sign, digits) = match t.strip_prefix('-') {
         Some(rest) => (-1.0, rest),
@@ -314,5 +314,91 @@ mod tests {
         assert_eq!(parse_int("12abc"), 12.0);
         assert!(parse_int("custom").is_nan());
         assert!(parse_int("zen").is_nan());
+    }
+}
+
+impl CompletedResult {
+    /// The `CompletedEvent` JSON upstream posts to `/results`, before `uid`
+    /// and `hash` are added. Tests over 122 seconds send `"toolong"` instead
+    /// of chart and key data, as `saveResult` does.
+    pub fn to_completed_event_json(&self) -> serde_json::Value {
+        use crate::js::json_number as n;
+        use serde_json::{json, Value};
+        let nums = |v: &[f64]| Value::Array(v.iter().map(|x| n(*x)).collect());
+        let too_long = self.test_duration > 122.0;
+        let mut m = serde_json::Map::new();
+        m.insert("wpm".into(), n(self.wpm));
+        m.insert("rawWpm".into(), n(self.raw_wpm));
+        m.insert("charStats".into(), json!(self.char_stats));
+        m.insert("charTotal".into(), json!(self.char_total));
+        m.insert("acc".into(), n(self.acc));
+        m.insert("language".into(), json!(self.language));
+        m.insert("testDuration".into(), n(self.test_duration));
+        m.insert("lastKeyToEnd".into(), n(self.last_key_to_end));
+        m.insert("startToFirstKey".into(), n(self.start_to_first_key));
+        m.insert("afkDuration".into(), json!(self.afk_duration));
+        if let Some(q) = self.quote_length {
+            m.insert("quoteLength".into(), json!(q));
+        }
+        if let Some(ct) = &self.custom_text {
+            m.insert(
+                "customText".into(),
+                json!({
+                    "textLen": ct.text_len,
+                    "mode": ct.mode,
+                    "pipeDelimiter": ct.pipe_delimiter,
+                    "limit": { "mode": ct.limit_mode, "value": ct.limit_value },
+                }),
+            );
+        }
+        m.insert("tags".into(), json!(self.tags));
+        m.insert("punctuation".into(), json!(self.punctuation));
+        m.insert("numbers".into(), json!(self.numbers));
+        m.insert("lazyMode".into(), json!(self.lazy_mode));
+        m.insert("timestamp".into(), n(self.timestamp));
+        m.insert("mode".into(), json!(self.mode));
+        m.insert("mode2".into(), json!(self.mode2));
+        m.insert("bailedOut".into(), json!(self.bailed_out));
+        m.insert("funbox".into(), json!(self.funbox));
+        m.insert("difficulty".into(), json!(self.difficulty));
+        m.insert("blindMode".into(), json!(self.blind_mode));
+        m.insert("stopOnLetter".into(), json!(self.stop_on_letter));
+        m.insert("restartCount".into(), json!(self.restart_count));
+        m.insert(
+            "incompleteTests".into(),
+            Value::Array(self.incomplete_tests.iter().map(|t| json!({ "acc": n(t.acc), "seconds": n(t.seconds) })).collect()),
+        );
+        m.insert("incompleteTestSeconds".into(), n(self.incomplete_test_seconds));
+        m.insert("consistency".into(), n(self.consistency));
+        m.insert("wpmConsistency".into(), n(self.wpm_consistency));
+        m.insert("keyConsistency".into(), n(self.key_consistency));
+        if too_long {
+            m.insert("chartData".into(), json!("toolong"));
+            m.insert("keySpacing".into(), json!("toolong"));
+            m.insert("keyDuration".into(), json!("toolong"));
+        } else {
+            m.insert(
+                "chartData".into(),
+                json!({
+                    "wpm": nums(&self.chart_data.wpm),
+                    "burst": nums(&self.chart_data.burst),
+                    "err": self.chart_data.err,
+                }),
+            );
+            m.insert("keySpacing".into(), nums(&self.key_spacing));
+            m.insert("keyDuration".into(), nums(&self.key_duration));
+        }
+        m.insert("keyOverlap".into(), n(self.key_overlap));
+        Value::Object(m)
+    }
+
+    /// The signed body upstream posts: the event with `uid`, then
+    /// `hash = objectHash(event)`.
+    pub fn to_signed_event(&self, uid: &str) -> serde_json::Value {
+        let mut v = self.to_completed_event_json();
+        v["uid"] = serde_json::Value::from(uid);
+        let hash = crate::object_hash::object_hash(&v);
+        v["hash"] = serde_json::Value::from(hash);
+        v
     }
 }

@@ -1,0 +1,23 @@
+[package]
+name = "server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Monkeytype's backend API (users, results, configs), ported to Rust with SQLite."
+
+[dependencies]
+argon2 = "0.6.0"
+axum = "0.8.9"
+engine = { path = "../engine" }
+getrandom = "0.4.3"
+regex = "1.13.2"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tokio = { version = "1.54.1", features = ["rt", "macros"] }
+tower = { version = "0.5.3", features = ["util"] }

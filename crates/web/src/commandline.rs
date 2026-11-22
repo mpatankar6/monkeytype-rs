@@ -70,6 +70,11 @@ pub enum Action {
     Input { key: String, display: String },
     /// Toggle a funbox (`toggleFunbox`); `None` clears all ("none").
     ToggleFunbox(Option<String>),
+    /// Toggle a tag's active state (sticky); `None` clears them ("Clear tags").
+    ToggleTag(Option<String>),
+    CreateTag,
+    ApplyPreset(String),
+    CreatePreset,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,14 +208,62 @@ fn option_display(key: &str, value: &Value, meta: &KeyMeta) -> String {
     }
 }
 
+/// The "Tags..." and "Presets..." commands (signed in only).
+fn account_commands(root: &mut Vec<Command>, groups: &mut Vec<Subgroup>) {
+    use leptos::prelude::With;
+    if !crate::account::get().is_some_and(|a| a.user.with(Option::is_some)) {
+        return;
+    }
+    let cmd = |id: String, display: String, action: Action, parent: &str, fa: Option<&str>| Command {
+        id,
+        display,
+        alias: None,
+        action,
+        parent: Some(parent.into()),
+        fa: fa.map(String::from),
+    };
+    let tags = crate::tags::get_tags();
+    let mut list = Vec::new();
+    if !tags.is_empty() {
+        list.push(cmd("clearTags".into(), "Clear tags".into(), Action::ToggleTag(None), "Tags", Some("fa-times")));
+        for t in tags {
+            list.push(cmd(format!("toggleTag{}", t.id), t.name, Action::ToggleTag(Some(t.id)), "Tags", None));
+        }
+    }
+    list.push(cmd("createTag".into(), "Create tag".into(), Action::CreateTag, "Tags", Some("fa-plus")));
+    let index = groups.len();
+    groups.push(Subgroup { title: "Tags...".into(), config_key: Some("tags".into()), list });
+    root.push(Command { id: "changeTags".into(), display: "Tags...".into(), alias: None, action: Action::Open(index), parent: None, fa: Some("fa-tag".into()) });
+
+    let presets = crate::tags::get_presets();
+    if !presets.is_empty() {
+        let mut list: Vec<Command> = presets
+            .iter()
+            .map(|p| {
+                let id = p["_id"].as_str().unwrap_or_default().to_string();
+                cmd(format!("applyPreset{id}"), p["name"].as_str().unwrap_or_default().into(), Action::ApplyPreset(id), "Presets", None)
+            })
+            .collect();
+        list.push(cmd("createPreset".into(), "Create preset".into(), Action::CreatePreset, "Presets", Some("fa-plus")));
+        // `visible: false`: no root command, only the subgroup
+        groups.push(Subgroup { title: "Presets...".into(), config_key: Some("presets".into()), list });
+    }
+}
+
 /// Build the root list and its subgroups from the metadata.
 pub fn build(config: &Config) -> (Vec<Command>, Vec<Subgroup>) {
     let current = serde_json::to_value(config).unwrap_or(Value::Null);
     let mut root = Vec::new();
     let mut groups = Vec::new();
 
+    let mut account_added = false;
     for (key, _) in META.iter() {
         let Some(meta) = key_meta(key) else { continue };
+        // lists/tags.ts and lists/presets.ts, before the behavior settings
+        if !account_added && meta.group.as_deref() == Some("behavior") {
+            account_added = true;
+            account_commands(&mut root, &mut groups);
+        }
         if key == "funbox" {
             let display = "Funbox...".to_string();
             let mut list = vec![Command {
@@ -317,6 +370,9 @@ pub fn build(config: &Config) -> (Vec<Command>, Vec<Subgroup>) {
 
 /// Whether `command` sets the config to its current value (the check icon).
 pub fn is_active(command: &Command, config: &Config) -> bool {
+    if let Action::ToggleTag(Some(id)) = &command.action {
+        return crate::tags::is_tag_active(id);
+    }
     if let Action::ToggleFunbox(name) = &command.action {
         return match name {
             Some(n) => config.funbox.contains(n),

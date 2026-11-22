@@ -1,0 +1,146 @@
+{
+  "maintenance": false,
+  "dev": {
+    "responseSlowdownMs": 0
+  },
+  "results": {
+    "savingEnabled": true,
+    "objectHashCheckEnabled": true,
+    "filterPresets": {
+      "enabled": true,
+      "maxPresetsPerUser": 8
+    },
+    "limits": {
+      "regularUser": 1000,
+      "premiumUser": 10000
+    },
+    "maxBatchSize": 1000
+  },
+  "quotes": {
+    "reporting": {
+      "enabled": false,
+      "maxReports": 100,
+      "contentReportLimit": 3
+    },
+    "submissionsEnabled": false,
+    "maxFavorites": 500
+  },
+  "admin": {
+    "endpointsEnabled": false
+  },
+  "apeKeys": {
+    "endpointsEnabled": false,
+    "acceptKeys": false,
+    "maxKeysPerUser": 2,
+    "apeKeyBytes": 24,
+    "apeKeySaltRounds": 5
+  },
+  "users": {
+    "signUp": true,
+    "lastHashesCheck": {
+      "enabled": true,
+      "maxHashes": 2
+    },
+    "discordIntegration": {
+      "enabled": false
+    },
+    "autoBan": {
+      "enabled": false,
+      "maxCount": 5,
+      "maxHours": 1
+    },
+    "profiles": {
+      "enabled": true
+    },
+    "xp": {
+      "enabled": true,
+      "funboxBonus": 0.1,
+      "gainMultiplier": 1,
+      "maxDailyBonus": 1000,
+      "minDailyBonus": 100,
+      "streak": {
+        "enabled": true,
+        "maxStreakDays": 100,
+        "maxStreakMultiplier": 2
+      }
+    },
+    "inbox": {
+      "enabled": false,
+      "maxMail": 25
+    },
+    "premium": {
+      "enabled": false
+    }
+  },
+  "rateLimiting": {
+    "badAuthentication": {
+      "enabled": true,
+      "penalty": 1,
+      "flaggedStatusCodes": [
+        401,
+        403,
+        470,
+        472,
+        479
+      ]
+    }
+  },
+  "dailyLeaderboards": {
+    "enabled": true,
+    "maxResults": 1000,
+    "leaderboardExpirationTimeInDays": 2,
+    "validModeRules": [
+      {
+        "language": "(english|spanish|german|portuguese|indonesian|italian|french)",
+        "mode": "time",
+        "mode2": "(15|60)"
+      }
+    ],
+    "scheduleRewardsModeRules": [
+      {
+        "language": "english",
+        "mode": "time",
+        "mode2": "(15|60)"
+      }
+    ],
+    "topResultsToAnnounce": 3,
+    "xpRewardBrackets": [
+      {
+        "minRank": 1,
+        "maxRank": 3,
+        "minReward": 9000,
+        "maxReward": 10000
+      },
+      {
+        "minRank": 4,
+        "maxRank": 10,
+        "minReward": 6500,
+        "maxReward": 7500
+      },
+      {
+        "minRank": 11,
+        "maxRank": 100,
+        "minReward": 4000,
+        "maxReward": 5000
+      },
+      {
+        "minRank": 101,
+        "maxRank": 1000,
+        "minReward": 1000,
+        "maxReward": 2500
+      }
+    ]
+  },
+  "leaderboards": {
+    "minTimeTyping": 7200,
+    "weeklyXp": {
+      "enabled": true,
+      "expirationTimeInDays": 15,
+      "xpRewardBrackets": []
+    }
+  },
+  "connections": {
+    "enabled": false,
+    "maxPerUser": 100
+  }
+}

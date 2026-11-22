@@ -200,3 +200,15 @@ mod tests {
         assert_eq!(trim_end("a\u{0085}"), "a\u{0085}");
     }
 }
+
+/// A number as `JSON.stringify` writes it: integral values without ".0",
+/// non-finite values as `null`.
+pub fn json_number(x: f64) -> serde_json::Value {
+    if !x.is_finite() {
+        serde_json::Value::Null
+    } else if x.fract() == 0.0 && x.abs() < 9_007_199_254_740_992.0 {
+        serde_json::Value::from(x as i64)
+    } else {
+        serde_json::Value::from(x)
+    }
+}

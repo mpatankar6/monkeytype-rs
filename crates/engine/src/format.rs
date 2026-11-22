@@ -91,6 +91,14 @@ pub fn js_number_to_string(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e21 {
         return format!("{}", v as i64);
     }
+    if v.abs() < 1e-6 || v.abs() >= 1e21 {
+        // JS switches to exponent form here and always signs the exponent
+        let e = format!("{v:e}");
+        return match e.split_once('e') {
+            Some((m, exp)) if !exp.starts_with('-') => format!("{m}e+{exp}"),
+            _ => e,
+        };
+    }
     format!("{v}")
 }
 
