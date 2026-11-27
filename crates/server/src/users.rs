@@ -50,6 +50,11 @@ pub async fn get(State(state): State<Arc<AppState>>, auth: Auth) -> ApiResult {
         user["personalBests"] = json!({ "time": {}, "words": {}, "quote": {}, "zen": {}, "custom": {} });
     }
     let test_activity = current_test_activity(&user["testActivity"], now);
+    let inbox_unread_size = if crate::inbox::inbox_config(&state.configuration).0 {
+        user["inbox"].as_array().map_or(0, |i| i.iter().filter(|m| m["read"].as_bool() != Some(true)).count())
+    } else {
+        0
+    };
     if let Some(o) = user.as_object_mut() {
         // getRelevantUserInfo
         for k in ["bananas", "lbPersonalBests", "inbox", "nameHistory", "lastNameChange", "_id", "lastReultHashes", "note", "ips", "testActivity", "suspicious"] {
@@ -63,7 +68,7 @@ pub async fn get(State(state): State<Arc<AppState>>, auth: Auth) -> ApiResult {
         if !test_activity.is_null() {
             o.insert("testActivity".into(), test_activity);
         }
-        o.insert("inboxUnreadSize".into(), json!(0));
+        o.insert("inboxUnreadSize".into(), json!(inbox_unread_size));
     }
     Result::Ok(Ok("User data retrieved", user))
 }

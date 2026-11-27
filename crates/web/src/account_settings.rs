@@ -2,7 +2,7 @@
 //! The account settings page (`components/pages/account-settings/*`) and its
 //! modals (`components/modals/account-settings/*`, `StreakHourOffsetModal`).
 //! Discord, Google and GitHub sign-in are not available on this server, and
-//! friends are switched off, so the blocked users list is always empty.
+//! the blocked users list comes from the connections collection.
 
 use std::sync::Arc;
 
@@ -426,13 +426,78 @@ fn authentication_tab() -> AnyView {
 }
 
 // ---------------------------------------------------------------------------
-// blocked users tab (`BlockedUsersTab.tsx`): friends are switched off, so
-// nobody can be blocked
+// blocked users tab (`BlockedUsersTab.tsx`)
+
+#[component]
+fn BlockedUsersTable() -> impl IntoView {
+    use crate::friends::{sort_rows, sortable_th, td, user_view, Key};
+    const TABLE: &str = "blockedUsers";
+    let sorting = RwSignal::new(crate::friends::load_sorting(TABLE));
+    let rows = Memo::new(move |_| {
+        let list = crate::connections::blocked();
+        sorting.with(|s| {
+            sort_rows(&list, s, |c, id| match id {
+                "initiatorName" => Key::Text(c.initiator_name.to_lowercase()),
+                "lastModified" => Key::Num(c.last_modified),
+                _ => Key::Text(c.id.clone()),
+            })
+        })
+    });
+    let unblock = |id: String, name: String| {
+        crate::simple_modal::show(SimpleModalConfig {
+            title: format!("Unblock user {name}?"),
+            text: None,
+            inputs: vec![],
+            button_text: "unblock".into(),
+            live: None,
+            note_html: None,
+            check: None,
+            valid: None,
+            on_submit: Arc::new(move |_| {
+                let (id, name) = (id.clone(), name.clone());
+                leptos::task::spawn_local(async move {
+                    if crate::connections::reject(id).await {
+                        notify("success", format!("User {name} unblocked"));
+                    }
+                });
+            }),
+        });
+    };
+    view! {
+        <Show when=move || rows.with(|r| !r.is_empty()) fallback=|| view! { <p>"You have not blocked any users."</p> }>
+            <table id=TABLE class="w-full border-separate border-spacing-0">
+                <thead class="text-em-xs text-sub">
+                    <tr>
+                        {sortable_th(sorting, TABLE, "initiatorName", false, "name", "")}
+                        {sortable_th(sorting, TABLE, "lastModified", true, "blocked on", "")}
+                        {sortable_th(sorting, TABLE, "_id", false, "", "")}
+                    </tr>
+                </thead>
+                <tbody class="text-em-base [&>tr:nth-child(odd)>td]:bg-sub-alt">
+                    <For each=move || rows.get() key=|c| c.id.clone() let:c>
+                        {
+                            let (id, name) = (c.id.clone(), c.initiator_name.clone());
+                            view! {
+                                <tr>
+                                    <td class=td("", "")>{user_view(c.initiator_name.clone(), false, false, false, false, None, None)}</td>
+                                    <td class=td("", "")>{crate::account_page::date_format(c.last_modified, "dd MMM yyyy HH:mm")}</td>
+                                    <td class=td("", "")>
+                                        {crate::friends::icon_button("unblock user", "fa-trash-alt", move || unblock(id.clone(), name.clone()))}
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </For>
+                </tbody>
+            </table>
+        </Show>
+    }
+}
 
 fn blocked_users_tab() -> AnyView {
     Section::new("blocked users", "fa-ban fas", text("Blocked users cannot send you friend requests."))
         .full_width()
-        .content(view! { <p>"You have not blocked any users."</p> }.into_any())
+        .content(view! { <BlockedUsersTable/> }.into_any())
         .view()
 }
 
@@ -508,6 +573,7 @@ fn show_generate_key_modal() {
         button_text: "generate".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(Arc::new(|v: &[String]| ape_key_name_valid(&v[0]))),
         on_submit: Arc::new(|v: Vec<String>| {
             let name = v[0].replace(' ', "_");
@@ -543,6 +609,7 @@ fn show_rename_key_modal(id: String) {
         button_text: "edit".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(Arc::new(|v: &[String]| ape_key_name_valid(&v[0]))),
         on_submit: Arc::new(move |v: Vec<String>| {
             let (id, name) = (id.clone(), v[0].replace(' ', "_"));
@@ -567,6 +634,7 @@ fn show_delete_key_modal(id: String) {
         button_text: "delete".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: Arc::new(move |_| {
             let id = id.clone();
@@ -746,6 +814,7 @@ fn show_reauth_confirm_modal(
         button_text: button_text.into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(Arc::new(|v: &[String]| !v[0].is_empty() && v[1] == "true")),
         on_submit: Arc::new(move |v: Vec<String>| {
             let password = v[0].clone();
@@ -860,6 +929,7 @@ fn show_update_name_modal() {
         button_text: "update".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(Arc::new(|v: &[String]| !v[0].is_empty() && crate::account::name_errors(&v[1]).is_empty())),
         on_submit: Arc::new(|v: Vec<String>| {
             let (password, name) = (v[0].clone(), v[1].clone());
@@ -901,6 +971,7 @@ fn show_update_email_modal() {
         button_text: "update".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(Arc::new(|v: &[String]| {
             !v[0].is_empty() && crate::account::email_valid(&v[1]) && crate::account::email_valid(&v[2])
         })),
@@ -944,6 +1015,7 @@ fn show_update_password_modal() {
         button_text: "update".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(Arc::new(|v: &[String]| {
             !v[0].is_empty() && crate::account::password_errors(&v[1]).is_empty() && crate::account::password_errors(&v[2]).is_empty()
         })),
@@ -1105,7 +1177,7 @@ fn view_ape_key_modal(key: String, close: impl Fn() + Copy + Send + Sync + 'stat
             on:mousedown=move |e: ev::MouseEvent| if e.target() == e.current_target() { close_if_allowed() }
             on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); close_if_allowed() }
         >
-            <div class="modal animatedModal" tabindex="-1">
+            <div node_ref=crate::modals::focus_on_mount() class="modal animatedModal" tabindex="-1">
                 <h2 class="flex place-items-center gap-[0.5em] pb-[0.5em] text-[2.25em] text-sub">"Ape key"</h2>
                 <textarea class="h-25 opacity-100" disabled prop:value=key></textarea>
                 <p>"This is your new Ape Key. Please keep it safe. You will only see it once!"</p>
@@ -1136,7 +1208,7 @@ pub fn AccountSettingsModals() -> impl IntoView {
                 on:mousedown=move |e: ev::MouseEvent| if e.target() == e.current_target() { close() }
                 on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); close() }
             >
-                <div class="modal animatedModal max-w-lg" tabindex="-1">
+                <div node_ref=crate::modals::focus_on_mount() class="modal animatedModal max-w-lg" tabindex="-1">
                     <div class="modalTitle">"Set streak hour offset"</div>
                     {streak_hour_offset_modal(close)}
                 </div>

@@ -84,6 +84,33 @@ pub fn is_token(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// zod's (v3) `.uuid()`: 8-4-4-4-12 hex digits, any case.
+pub fn is_uuid(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, len)| p.len() == len && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// zod's name for a JSON value's type, for "Expected …, received …".
+pub fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// The zod issue for `.strict()` objects with extra keys.
+pub fn unrecognized_keys(body: &serde_json::Map<String, Value>, allowed: &[&str], errors: &mut Vec<String>) {
+    let extra: Vec<String> = body.keys().filter(|k| !allowed.contains(&k.as_str())).map(|k| format!("'{k}'")).collect();
+    if !extra.is_empty() {
+        errors.push(format!("Unrecognized key(s) in object: {}", extra.join(", ")));
+    }
+}
+
 /// `number[] | "toolong"`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]

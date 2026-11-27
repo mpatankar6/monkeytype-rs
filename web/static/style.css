@@ -1806,6 +1806,8 @@ input[type="range"] {
 a {
   display: inline-block;
   color: var(--sub-color);
+  /* Tailwind's preflight */
+  text-decoration: inherit;
   transition: color 0.125s, opacity 0.125s, background 0.125s;
   &:hover { color: var(--text-color); }
   &:focus-visible { outline: none; box-shadow: 0 0 0 0.1rem var(--bg-color), 0 0 0 0.2rem var(--text-color); }
@@ -1830,7 +1832,13 @@ a {
     .sub { font-size: 1.25rem; line-height: 1.75rem; }
   }
   .histogram { height: 12rem; width: 100%; }
-  .histogramChart { height: 100%; }
+  /* the speed histogram (Chart.js bar chart) */
+  .speedHistogram {
+    .vGridLine { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--sub-alt-color); }
+    .column { position: absolute; top: 0; bottom: 0; z-index: 1; }
+    .bar { min-height: 2px; }
+    .tick.bottom { top: calc(100% + 0.5rem); white-space: nowrap; }
+  }
   .histogramNote { text-align: right; font-size: 0.75rem; line-height: 1rem; color: var(--sub-color); }
   .aboutH2, .aboutH3 {
     display: flex;
@@ -2470,6 +2478,18 @@ button[aria-label][data-balloon-pos] { overflow: visible; }
   transition: color 0.125s, background 0.125s;
   &:hover { background: var(--text-color); color: var(--bg-color); }
 }
+/* NotificationBubble.tsx */
+.notificationBubble {
+  position: absolute;
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 9999px;
+  background: var(--main-color);
+  box-shadow: 0 0 0 0.25em var(--bg-color);
+  &.atCorner { top: 0; right: 0; z-index: 2; margin: 0.125rem; transform: translate(50%, -50%); }
+  &.center { top: 50%; right: 0.5rem; transform: translateY(-50%); }
+}
+.accountMenuButton.relative { position: relative; }
 .accountButtonAndMenu:hover .accountMenu:not(.focusHidden),
 .accountButtonAndMenu:has(:focus-visible) .accountMenu,
 .accountButtonAndMenu.open .accountMenu {
@@ -2556,11 +2576,41 @@ button[aria-label][data-balloon-pos] { overflow: visible; }
 /* EditResultTagsModal.tsx: modalClass="max-w-xl" */
 .modal.animatedModal.maxWXl { max-width: 36rem; }
 .modal.animatedModal.max-w-lg { max-width: 32rem; }
+/* PbTablesModal.tsx: max-w-full gap-0 p-8; MiniResultChart.tsx: max-w-300 */
+.modal.animatedModal.max-w-full { max-width: 100%; gap: 0; padding: 2rem; }
+.modal.animatedModal.max-w-300 { max-width: 75rem; }
+/* VersionHistoryModal.tsx: max-w-6xl; release notes keep Tailwind's preflight */
+.modal.animatedModal.max-w-6xl { max-width: 72rem; }
+.modal.animatedModal.max-w-3xl { max-width: 48rem; }
+#UserReportModal p { margin: 0; }
+#VersionHistoryModal .releases h3 { margin: 0 0 0.5rem; font-weight: inherit; }
+.resultChartWrapper.miniResultChart { height: 100%; }
 
 /* EditProfileModal.tsx: modalClass="max-w-[600px]" */
 .modal.animatedModal.maxW600 { max-width: 600px; }
-.pageLeaderboards, .pageProfile, .pageProfileSearch, .pageAccountSettings { grid-row: 1 / -1; width: 100%; }
+.pageLeaderboards, .pageProfile, .pageProfileSearch, .pageAccountSettings, .pageFriends { grid-row: 1 / -1; width: 100%; }
 /* Tailwind preflight, for the pages built with upstream's Tailwind classes */
 .pageLeaderboards h2, .pageProfile h2, .pageProfileSearch h2, #ViewApeKeyModal h2 { margin: 0; }
-.pageAccountSettings h3, .pageAccountSettings p, #ViewApeKeyModal p, #StreakHourOffsetModal p { margin: 0; }
+.pageAccountSettings h3, .pageAccountSettings p, .pageFriends h2, #ViewApeKeyModal p, #StreakHourOffsetModal p { margin: 0; }
 a[data-ui-element="button"] { text-decoration: none; }
+
+/* badge-controller.ts badge animations */
+@keyframes rgb-bg { 0% { background: #4cae4c; } 20% { background: #409eb5; } 40% { background: #8134f4; } 60% { background: #f10e19; } 80% { background: #ffc505; } to { background: #4cae4c; } }
+@keyframes gold-shimmer { 0% { background-position: 0%; } 50% { background-position: 100%; } to { background-position: 0%; } }
+
+/* AlertsModal.tsx: a panel on the right, full height */
+.modal.animatedModal.alertsModal {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: block;
+  height: 100%;
+  max-width: calc(100vw - 5rem);
+  overflow: hidden;
+  border-radius: var(--roundness) calc(var(--roundness) * 2) calc(var(--roundness) * 2) var(--roundness);
+  padding: 2rem 1rem 1rem;
+}
+@media (min-width: 640px) { .modal.animatedModal.alertsModal { max-width: calc(350px + 2rem); padding: 2rem 1rem 1rem; } }
+#AlertsModal h3 { margin: 0; font-weight: inherit; }
+.navButton.relative { position: relative; }
+.notificationBubble.fromCorner { top: 0; right: 0; margin: 0.375em; }

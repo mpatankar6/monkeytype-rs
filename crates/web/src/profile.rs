@@ -15,12 +15,15 @@ use crate::view_model::{Page, Ui};
 thread_local! {
     static NAME: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
     static EDIT_OPEN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// `getUserToReport()`: the profile being reported.
+    static REPORT: Cell<Option<RwSignal<Option<Value>>>> = const { Cell::new(None) };
 }
 
 /// Creates the state (inside the app's owner).
 pub fn init() {
     NAME.with(|n| n.set(Some(RwSignal::new(String::new()))));
     EDIT_OPEN.with(|n| n.set(Some(RwSignal::new(false))));
+    REPORT.with(|n| n.set(Some(RwSignal::new(None))));
 }
 
 fn name_signal() -> Option<RwSignal<String>> {
@@ -375,15 +378,27 @@ fn UserDetails(profile: Signal<Value>, is_account_page: bool) -> impl IntoView {
                 let uid = s("uid");
                 !uid.is_null() && account.user.with(|u| u.as_ref().is_some_and(|u| u["uid"] == uid))
             };
-            // friends lists are not ported: no friend request button
+            // showFriendsButton
+            let show_friends = move || {
+                let uid = s("uid").as_str().unwrap_or_default().to_string();
+                account.user.with(Option::is_some) && !own() && !crate::connections::has_connection(&uid, None)
+            };
             view! {
                 <Show when=move || !own()>
-                    {side("rounded-tr rounded-br", "Report user", "fa-flag", Box::new(move || {
+                    {move || side(if show_friends() { "rounded-tr" } else { "rounded-tr rounded-br" }, "Report user", "fa-flag", Box::new(move || {
                         if account.user.with_untracked(Option::is_none) {
                             ui.notify("You must be logged in to submit a report".into());
                             return;
                         }
-                        ui.notify("Reporting users is not available on this server".into());
+                        if let Some(r) = REPORT.with(|r| r.get()) {
+                            r.set(Some(profile.get_untracked()));
+                        }
+                    }))}
+                </Show>
+                <Show when=show_friends>
+                    {side("rounded-br", "Send friend request", "fa-user-plus", Box::new(move || {
+                        let (name, uid) = (name(), s("uid").as_str().map(String::from));
+                        leptos::task::spawn_local(async move { let _ = crate::connections::add(name, uid).await; });
                     }))}
                 </Show>
             }
@@ -403,8 +418,33 @@ fn UserDetails(profile: Signal<Value>, is_account_page: bool) -> impl IntoView {
                         </svg>
                     </div>
                     <div class="flex h-min flex-col gap-1 text-xs [&>div]:w-fit">
-                        <AutoShrink upper_limit_rem=2.0 text=Signal::derive(name)/>
-                        <div class="flex flex-col gap-1 text-base"></div>
+                        {move || {
+                            let p = profile.get();
+                            let friend = crate::connections::has_connection(p["uid"].as_str().unwrap_or_default(), Some("accepted"));
+                            let flags = crate::friends::user_flags(p["banned"] == true, p["lbOptOut"] == true, friend);
+                            view! {
+                                <AutoShrink upper_limit_rem=2.0 text=Signal::derive(name)>
+                                    <div class="flex flex-row gap-1 pl-1 text-sub">{flags}</div>
+                                </AutoShrink>
+                            }
+                        }}
+                        {move || {
+                            let p = profile.get();
+                            let badges = p["inventory"]["badges"].as_array().cloned().unwrap_or_default();
+                            let selected = badges.iter().find(|b| b["selected"] == true).and_then(|b| b["id"].as_u64());
+                            let others: Vec<u64> = badges.iter().filter(|b| b["selected"] != true).filter_map(|b| b["id"].as_u64()).collect();
+                            let pos = balloon_pos();
+                            view! {
+                                <div class="flex flex-col gap-1 text-base">
+                                    {crate::badges::user_badge(selected, "w-max", None, pos)}
+                                    {(!others.is_empty()).then(|| view! {
+                                        <div class="flex flex-row gap-1">
+                                            {others.into_iter().map(|id| crate::badges::user_badge_icon(id, pos)).collect_view()}
+                                        </div>
+                                    })}
+                                </div>
+                            }
+                        }}
                         <div class="grid">
                             <span aria-label=age_hint data-balloon-pos=balloon_pos>
                                 {move || format!("Joined {}", date_format(added_at(), "dd MMM yyyy"))}
@@ -547,6 +587,11 @@ pub fn EditProfileModal() -> impl IntoView {
             (k, max, f)
         });
         let show_activity = RwSignal::new(d["showActivityOnPublicProfile"].as_bool().unwrap_or(true));
+        // the badge picker: "none" (-1), then the user's badges
+        let owned: Vec<i64> = user["inventory"]["badges"].as_array().map(|a| a.iter().filter_map(|b| b["id"].as_i64()).collect()).unwrap_or_default();
+        let badge_id = RwSignal::new(
+            user["inventory"]["badges"].as_array().and_then(|a| a.iter().find(|b| b["selected"] == true)).and_then(|b| b["id"].as_i64()).unwrap_or(-1),
+        );
         let close = move || open.set(false);
         let validate = move |k: &'static str, f: Field| {
             move || {
@@ -577,7 +622,7 @@ pub fn EditProfileModal() -> impl IntoView {
                 "keyboard": keyboard.get_untracked(),
                 "socialProfiles": { "twitter": get("twitter"), "github": get("github"), "website": get("website") },
                 "showActivityOnPublicProfile": show_activity.get_untracked(),
-                "selectedBadgeId": -1,
+                "selectedBadgeId": badge_id.get_untracked(),
             });
             leptos::task::spawn_local(async move {
                 let (status, resp) = call("PATCH", "/users/profile", Some(&body)).await;
@@ -622,8 +667,106 @@ pub fn EditProfileModal() -> impl IntoView {
                         {social(0, Some("https://github.com/"))}
                         {social(1, Some("https://x.com/"))}
                         {social(2, None)}
+                        <div>
+                            {label("badge")}
+                            <div class="flex flex-wrap gap-2">
+                                {std::iter::once(-1).chain(owned.iter().copied()).map(|id| view! {
+                                    <button type="button"
+                                        class=move || button_class(Variant::Button, badge_id.get() == id, false,
+                                            if badge_id.get() == id { "p-0 hover:opacity-100 opacity-100" } else { "p-0 opacity-25 hover:opacity-100" })
+                                        on:click=move |_| badge_id.set(id)>
+                                        {crate::badges::user_badge_with(id, "p-1.5 text-em-sm", Some("md"), None)}
+                                    </button>
+                                }).collect_view()}
+                            </div>
+                        </div>
                         <div>{label("public activity")}{crate::tags::checkbox(show_activity, "Include test activity graph on your public profile.".into())}</div>
                         <button type="submit" class=move || button_class(Variant::Button, false, !valid(), "") disabled=move || !valid()>"save"</button>
+                    </form>
+                </div>
+            </div>
+        }
+        .into_any()
+    })
+    .into_any()
+}
+
+// ---------------------------------------------------------------------------
+// UserReportModal.tsx (the captcha is not available on this server)
+
+/// `ReportUserCommentSchema`: no `/`, `<` or `>`, at most 250 characters.
+fn comment_valid(c: &str) -> bool {
+    c.encode_utf16().count() <= 250 && !c.contains(['/', '<', '>'])
+}
+
+#[component]
+pub fn UserReportModal() -> impl IntoView {
+    let Some(report) = REPORT.with(|r| r.get()) else { return ().into_any() };
+    (move || {
+        let Some(user) = report.get() else { return ().into_any() };
+        let close = move || report.set(None);
+        let name = user["name"].as_str().unwrap_or_default().to_string();
+        let uid = user["uid"].as_str().unwrap_or_default().to_string();
+        let reason = RwSignal::new("Inappropriate name".to_string());
+        let comment = RwSignal::new(String::new());
+        let mut options: Vec<crate::slim_select::SsOption> = ["Inappropriate name", "Inappropriate bio", "Inappropriate social links"]
+            .iter()
+            .map(|r| crate::slim_select::SsOption { text: r.to_string(), value: r.to_string() })
+            .collect();
+        if user["lbOptOut"] != true {
+            options.push(crate::slim_select::SsOption { text: "Suspected cheating".into(), value: "Suspected cheating".into() });
+        }
+        let select = crate::slim_select::slim_select_with(
+            std::sync::Arc::new(crate::slim_select::SsData::Flat(options)),
+            false,
+            0,
+            None,
+            false,
+            move || vec![reason.get()],
+            move |v| if let Some(r) = v.into_iter().next() { reason.set(r) },
+        );
+        let valid = move || comment.with(|c| !c.is_empty() && comment_valid(c));
+        let submit = move || {
+            if !valid() {
+                notify(|ui| ui.notify("Please fill in all fields".into()));
+                return;
+            }
+            let body = json!({ "uid": uid, "reason": reason.get_untracked(), "comment": comment.get_untracked(), "captcha": "" });
+            leptos::task::spawn_local(async move {
+                let (status, resp) = call("POST", "/users/report", Some(&body)).await;
+                if status != 200 {
+                    notify(|ui| ui.notify_error(format!("Failed to report user: {}", resp["message"].as_str().unwrap_or("Unknown error"))));
+                    return;
+                }
+                notify(|ui| ui.notify_success("Report submitted. Thank you!".into()));
+                report.set(None);
+            });
+        };
+        let submit = StoredValue::new(submit);
+        let label = |t: &'static str| view! { <label class="mb-[0.25em] block text-sub">{t}</label> };
+        view! {
+            <div id="UserReportModal" class="modalWrapper animatedModalWrapper"
+                on:mousedown=move |e: ev::MouseEvent| if e.target() == e.current_target() { close() }
+                on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); close() }>
+                <div node_ref=crate::modals::focus_on_mount() class="modal animatedModal max-w-3xl" tabindex="-1">
+                    <div class="modalTitle">{format!("Report user {name}")}</div>
+                    <p>"Please report users responsibly and add comments in English only. Misuse may result in you losing access to this feature."</p>
+                    <form class="flex flex-col gap-4" on:submit=move |e: ev::SubmitEvent| { e.prevent_default(); submit.with_value(|f| f()); }>
+                        <div>{label("reason")}{select}</div>
+                        <div>
+                            {label("comment")}
+                            <div class="relative">
+                                <textarea autocomplete="off"
+                                    class="min-h-50 w-full resize-y rounded border-none bg-sub-alt p-2 text-em-base leading-[1.25em] text-text caret-main outline-none focus-visible:shadow-[0_0_0_0.1rem_var(--bg-color),0_0_0_0.2rem_var(--text-color)]"
+                                    prop:value=move || comment.get()
+                                    on:input=move |e| comment.set(event_target_value(&e))></textarea>
+                                <div class=move || {
+                                    let left = 250 - comment.with(|c| c.encode_utf16().count() as i64);
+                                    format!("absolute right-2 bottom-2 text-xs {}", if left < 0 { "text-error" } else { "text-sub" })
+                                }>{move || 250 - comment.with(|c| c.encode_utf16().count() as i64)}</div>
+                            </div>
+                        </div>
+                        <button type="submit" class=move || button_class(Variant::Button, false, !valid(), "w-full") disabled=move || !valid()>"report"</button>
                     </form>
                 </div>
             </div>

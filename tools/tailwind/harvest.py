@@ -24,6 +24,12 @@ SOURCES = [
     "crates/web/src/leaderboards.rs",
     "crates/web/src/profile.rs",
     "crates/web/src/account_settings.rs",
+    "crates/web/src/custom_theme.rs",
+    "crates/web/src/version_history.rs",
+    "crates/web/src/friends.rs",
+    "crates/web/src/about.rs",
+    "crates/web/src/alerts.rs",
+    "crates/web/src/badges.rs",
 ]
 
 

@@ -518,7 +518,11 @@ pub fn AccountPage() -> impl IntoView {
         out
     });
     let loading = move || account.loading.get() || account.user.with(Option::is_none);
+    let modals = AccountModals { pb_mode: RwSignal::new(None), chart: RwSignal::new(None) };
+    provide_context(modals);
     view! {
+        <PbTablesModal modals=modals/>
+        <MiniResultChartModal modals=modals/>
         <div class="page pageAccount" id="pageAccount">
             <Show when=move || !loading() fallback=|| view! {
                 <div class="grid h-full place-items-center"><i class="fas fa-fw fa-spin fa-circle-notch text-main text-[2rem]"></i></div>
@@ -562,7 +566,7 @@ pub fn AccountPage() -> impl IntoView {
 /// `AutoShrink.tsx`: the largest font size (up to the limit) that fits the
 /// parent's width.
 #[component]
-pub(crate) fn AutoShrink(upper_limit_rem: f64, text: Signal<String>) -> impl IntoView {
+pub(crate) fn AutoShrink(upper_limit_rem: f64, text: Signal<String>, #[prop(optional)] children: Option<Children>) -> impl IntoView {
     let el = NodeRef::<leptos::html::Div>::new();
     let update = move || {
         let Some(e) = el.get_untracked() else { return };
@@ -591,13 +595,14 @@ pub(crate) fn AutoShrink(upper_limit_rem: f64, text: Signal<String>) -> impl Int
     });
     let handle = window_event_listener(ev::resize, move |_| update());
     on_cleanup(move || handle.remove());
-    view! { <div node_ref=el class="flex text-text">{text}</div> }
+    view! { <div node_ref=el class="flex text-text">{text}{children.map(|c| c())}</div> }
 }
 
 /// `PbCard` in `UserProfile.tsx`.
 #[component]
 pub(crate) fn PbCard(mode: &'static str, mode2: &'static [&'static str], pbs: Signal<Value>, is_account_page: bool) -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
+    let modals = use_context::<AccountModals>();
     let unit_label = if mode == "time" { "seconds" } else { "words" };
     let best = move |m2: &str| {
         pbs.with(|p| {
@@ -640,7 +645,7 @@ pub(crate) fn PbCard(mode: &'static str, mode2: &'static [&'static str], pbs: Si
                 <div class="flex h-full flex-col">
                     <button type="button" aria-label="Show all personal bests" data-balloon-pos="left"
                         class=button_class(Variant::Button, false, false, "h-full rounded-none rounded-r text-sub hover:text-bg")
-                        on:click=move |_| ui.notify("The personal bests table is not ported yet".into())>
+                        on:click=move |_| if let Some(m) = modals { m.pb_mode.set(Some(mode)) }>
                         <i class="fa-ellipsis-v fas"></i>
                     </button>
                 </div>
@@ -925,6 +930,7 @@ fn show_save_filter_preset_modal(filters: RwSignal<Filters>) {
         button_text: "add".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: Some(std::sync::Arc::new(|v: &[String]| crate::tags::name_error(&crate::tags::normalize_name(&v[0])).is_none())),
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let name = crate::tags::normalize_name(&v[0]).replace(' ', "_");
@@ -954,6 +960,7 @@ fn show_delete_filter_preset_modal(id: String, name: String) {
         button_text: "delete".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(move |_| {
             let id = id.clone();
@@ -1735,6 +1742,7 @@ fn store_sorting(s: &Option<(String, bool)>) {
 #[component]
 fn ResultsTable(results: Memo<Vec<LocalResult>>, limit: RwSignal<usize>, sorting: RwSignal<Option<(String, bool)>>, selected: RwSignal<Option<String>>) -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
+    let modals = use_context::<AccountModals>();
     // getToggleSortingHandler: desc first, then asc, then off
     let toggle = move |id: &'static str| {
         sorting.update(|s| {
@@ -1824,7 +1832,7 @@ fn ResultsTable(results: Memo<Vec<LocalResult>>, limit: RwSignal<usize>, sorting
                                         {(!funbox.is_empty()).then(|| view! { <span aria-label=funbox.clone() data-balloon-pos="up"><i class="fa-gamepad fas fa-fw"></i></span> })}
                                         <span data-balloon-pos="up" aria-label=if has_chart { "View graph" } else { "Graph history is not available for long tests" }>
                                             <button type="button" disabled=!has_chart class=button_class(Variant::Text, false, !has_chart, "p-0 text-inherit")
-                                                on:click=move |_| ui.notify("The result graph is not ported yet".into())>
+                                                on:click=move |_| if let Some(m) = modals { m.chart.set(Some(id.get_value())) }>
                                                 <i class="fa-chart-line fas fa-fw"></i>
                                             </button>
                                         </span>
@@ -1911,4 +1919,158 @@ fn download_csv(results: &[LocalResult]) {
         );
     }
     let _ = crate::controller::download_text("results.csv", &lines.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// modals (`PbTablesModal.tsx`, `MiniResultChart.tsx`)
+
+/// The account page's modals: the personal bests table for a mode, and the
+/// graph of a result.
+#[derive(Clone, Copy)]
+pub(crate) struct AccountModals {
+    pub pb_mode: RwSignal<Option<&'static str>>,
+    pub chart: RwSignal<Option<String>>,
+}
+
+/// AnimatedModal's shell (`id` + "Modal" on the wrapper).
+fn modal_shell(dom_id: &'static str, class: &'static str, close: impl Fn() + Copy + Send + Sync + 'static, children: AnyView) -> impl IntoView {
+    let modal = crate::modals::focus_on_mount();
+    view! {
+        <div id=dom_id class="modalWrapper animatedModalWrapper"
+            on:mousedown=move |e: ev::MouseEvent| if e.target() == e.current_target() { close() }
+            on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); close() }
+        >
+            <div node_ref=modal class=format!("modal animatedModal {class}") tabindex="-1">{children}</div>
+        </div>
+    }
+}
+
+/// One row of the table: a personal best and whether it starts its mode2's group.
+struct PbRow {
+    mode2: String,
+    pb: Value,
+    group_start: bool,
+}
+
+/// `buildRows`: each mode2's personal bests, fastest first.
+fn pb_rows(user: &Value, mode: &str) -> Vec<PbRow> {
+    let Some(all) = user["personalBests"][mode].as_object() else { return Vec::new() };
+    // Object.keys: integer keys first, in numeric order
+    let mut keys: Vec<&String> = all.keys().collect();
+    keys.sort_by_key(|k| (k.parse::<u32>().ok().map_or(1, |_| 0), k.parse::<u32>().unwrap_or(0)));
+    let mut rows = Vec::new();
+    for (mode2, pbs) in keys.into_iter().map(|k| (k, &all[k])) {
+        let mut pbs: Vec<Value> = pbs.as_array().cloned().unwrap_or_default();
+        pbs.sort_by(|a, b| b["wpm"].as_f64().unwrap_or(0.0).total_cmp(&a["wpm"].as_f64().unwrap_or(0.0)));
+        for (i, pb) in pbs.into_iter().enumerate() {
+            rows.push(PbRow { mode2: mode2.clone(), pb, group_start: i == 0 });
+        }
+    }
+    rows
+}
+
+#[component]
+fn PbTablesModal(modals: AccountModals) -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let account = use_context::<Account>().unwrap();
+    let close = move || modals.pb_mode.set(None);
+    move || {
+        let mode = modals.pb_mode.get()?;
+        // rows are built when the modal is shown (`beforeShow`)
+        let rows = account.user.with_untracked(|u| u.as_ref().map(|u| pb_rows(u, mode)).unwrap_or_default());
+        let f = fmt(ui);
+        let u = unit(ui).as_str().to_string();
+        let th = |align: &'static str| cn(&["appearance-none p-2 align-bottom text-xs font-normal", align]);
+        let td = |align: &'static str| cn(&["appearance-none p-2 first:rounded-l last:rounded-r", align]);
+        let check = |v: &Value| v.as_bool().unwrap_or(false).then(|| view! { <i class="fa-check fas"></i> });
+        let table = view! {
+            <table id="pbTables" class="w-full border-separate border-spacing-0 [&>thead]:sticky [&>thead]:-top-8 [&>thead]:z-3 [&>thead]:bg-bg [&>thead]:text-xs">
+                <thead class="text-em-xs text-sub">
+                    <tr>
+                        <th colspan="1" class=th("text-right")>{mode}</th>
+                        <th colspan="1" class=th("text-right")>{u}<br/><span class="text-sub">"accuracy"</span></th>
+                        <th colspan="1" class=th("text-right")>"raw"<br/><span class="text-sub">"consistency"</span></th>
+                        <th colspan="1" class=th("text-right")>"difficulty"</th>
+                        <th colspan="1" class=th("text-right")>"language"</th>
+                        <th colspan="1" class=th("text-center")>"punctuation"</th>
+                        <th colspan="1" class=th("text-center")>"numbers"</th>
+                        <th colspan="1" class=th("text-center")>"lazy mode"</th>
+                        <th colspan="1" class=th("text-right")>"date"</th>
+                    </tr>
+                </thead>
+                <tbody class="text-em-base [&>tr:nth-child(odd)>td]:bg-sub-alt">
+                    {rows.into_iter().map(|row| {
+                        let pb = &row.pb;
+                        let n = |k: &str| pb[k].as_f64();
+                        let mode2_class = if row.group_start { "text-xl font-normal text-text" } else { "text-xl font-light text-text/40" };
+                        let language = pb["language"].as_str().filter(|l| !l.is_empty()).map(|l| l.replace('_', " ")).unwrap_or_else(|| "-".into());
+                        let date = match n("timestamp").filter(|t| *t != 0.0) {
+                            Some(t) => view! { {date_format(t, "dd MMM yyyy")}<br/><div class="text-sub">{date_format(t, "HH:mm")}</div> }.into_any(),
+                            None => view! { "-"<br/><span class="text-sub">"-"</span> }.into_any(),
+                        };
+                        view! {
+                            <tr>
+                                <td class=cn(&[&td("text-right"), mode2_class])>{row.mode2.clone()}</td>
+                                <td class=td("text-right")>{f.typing_speed(n("wpm"), None)}<br/><span class="text-sub">{f.accuracy(n("acc"), None)}</span></td>
+                                <td class=td("text-right")>{f.typing_speed(n("raw"), None)}<br/><span class="text-sub">{f.percentage(n("consistency"), None)}</span></td>
+                                <td class=td("text-right")>{pb["difficulty"].as_str().unwrap_or("").to_string()}</td>
+                                <td class=td("text-right")>{language}</td>
+                                <td class=td("text-center")>{check(&pb["punctuation"])}</td>
+                                <td class=td("text-center")>{check(&pb["numbers"])}</td>
+                                <td class=td("text-center")>{check(&pb["lazyMode"])}</td>
+                                <td class=td("text-right")>{date}</td>
+                            </tr>
+                        }
+                    }).collect_view()}
+                </tbody>
+            </table>
+        };
+        Some(modal_shell("PbTablesModal", "max-w-full gap-0 p-8", close, table.into_any()))
+    }
+}
+
+#[component]
+fn MiniResultChartModal(modals: AccountModals) -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let close = move || modals.chart.set(None);
+    // the result's chart data, fetched when the modal opens: None while loading
+    let data = RwSignal::new(None::<Result<crate::view_model::ChartVm, String>>);
+    Effect::new(move |_| {
+        let Some(id) = modals.chart.get() else { return };
+        data.set(None);
+        leptos::task::spawn_local(async move {
+            let (status, body) = crate::account::call("GET", &format!("/results/id/{id}"), None).await;
+            let chart = &body["data"]["chartData"];
+            let nums = |k: &str| chart[k].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).unwrap_or_default();
+            let result = if status != 200 {
+                Err(format!("Failed to load result: {}", body["message"].as_str().unwrap_or("")))
+            } else {
+                let factor = engine::format::convert_factor(unit(ui));
+                let wpm: Vec<f64> = nums("wpm").into_iter().map(|w| w * factor).collect();
+                Ok(crate::view_model::ChartVm {
+                    labels: (1..=wpm.len()).map(|i| i.to_string()).collect(),
+                    burst: nums("burst").into_iter().map(|w| w * factor).collect(),
+                    err: nums("err").into_iter().map(|e| e as u32).collect(),
+                    wpm,
+                })
+            };
+            if modals.chart.get_untracked().as_deref() == Some(id.as_str()) {
+                data.set(Some(result));
+            }
+        });
+    });
+    move || {
+        modals.chart.get()?;
+        let content = match data.get() {
+            None => view! { <div class="preloader grid place-items-center text-main p-4 text-center text-2xl"><i class="fa-circle-notch fa-fw fa-spin fas"></i></div> }.into_any(),
+            Some(Err(e)) => view! { <div>{e}</div> }.into_any(),
+            Some(Ok(chart)) => view! {
+                <div class="h-60 w-full">
+                    <crate::app::ResultChart chart=chart mini=true y_title=engine::format::full_unit_string(unit(ui))/>
+                </div>
+            }
+            .into_any(),
+        };
+        Some(modal_shell("MiniResultChartModalModal", "max-w-300", close, content))
+    }
 }

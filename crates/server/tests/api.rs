@@ -224,6 +224,8 @@ async fn profiles_and_leaderboards() {
     let mut state = AppState::new(Db::open_in_memory().unwrap());
     state.configuration["leaderboards"]["minTimeTyping"] = json!(0);
     let mut a = Client::with_state(Arc::new(state));
+    let (s, _) = a.call("GET", "/public/typingStats", None).await;
+    assert_eq!(s, 404, "no tests yet");
     let uid_a = a.sign_up("alpha").await;
     let mut b = a.other();
     let uid_b = b.sign_up("bravo").await;
@@ -245,6 +247,19 @@ async fn profiles_and_leaderboards() {
     assert_eq!(lb["data"]["entries"][1]["wpm"], 100);
     let (s, _) = a.call("GET", "/leaderboards?language=english&mode=time&mode2=30", None).await;
     assert_eq!(s, 404);
+
+    // the about page's stats: every saved test, and the rebuilt leaderboard's speeds
+    let (s, stats) = b.call("GET", "/public/typingStats", None).await;
+    assert_eq!(s, 200, "{stats}");
+    // restartCount 1: two started per completed; the same seconds as the users' timeTyping
+    assert_eq!(stats["data"], json!({"testsCompleted": 2, "testsStarted": 4, "timeTyping": 30.02}));
+    let (s, h) = b.call("GET", "/public/speedHistogram?language=english&mode=time&mode2=15", None).await;
+    assert_eq!(s, 200, "{h}");
+    assert_eq!(h["data"], json!({"100": 1, "120": 1}));
+    let (_, h) = b.call("GET", "/public/speedHistogram?language=english&mode=time&mode2=60", None).await;
+    assert_eq!(h["data"], json!({}));
+    let (s, _) = b.call("GET", "/public/speedHistogram?language=english&mode=time", None).await;
+    assert_eq!(s, 422);
     let (s, _) = a.call("GET", "/leaderboards?language=english&mode=time&mode2=15&pageSize=5", None).await;
     assert_eq!(s, 422);
     let (_, rank) = a.call("GET", "/leaderboards/rank?language=english&mode=time&mode2=15", None).await;
@@ -272,8 +287,10 @@ async fn profiles_and_leaderboards() {
     let (_, weekly) = b.call("GET", "/leaderboards/xp/weekly", None).await;
     assert_eq!(weekly["data"]["entries"][0]["uid"], uid_a.as_str());
     assert!(weekly["data"]["entries"][0]["totalXp"].as_i64().unwrap() > 0);
-    let (s, _) = b.call("GET", "/leaderboards/xp/weekly?friendsOnly=true", None).await;
-    assert_eq!(s, 503, "friends lists are not available");
+    // friends only, without accepted connections: nothing
+    let (s, weekly) = b.call("GET", "/leaderboards/xp/weekly?friendsOnly=true", None).await;
+    assert_eq!(s, 200, "{weekly}");
+    assert_eq!((weekly["data"]["count"].as_i64(), weekly["data"]["entries"].clone()), (Some(0), json!([])));
 
     // profiles
     let (s, _) = a
@@ -407,4 +424,502 @@ async fn account_settings() {
     assert_eq!(s, 200);
     let (s, _) = c.call("POST", "/auth/signin", Some(json!({"email": "new@example.com", "password": "Coconut34!"}))).await;
     assert_eq!(s, 401);
+}
+
+#[tokio::test]
+async fn custom_themes() {
+    let mut c = Client::new();
+    c.sign_up("themer").await;
+    let colors = json!(["#111", "#222222", "#333", "#444", "#555", "#666", "#777", "#888", "#999", "#AbCdEf"]);
+    let (s, body) = c.call("POST", "/users/customThemes", Some(json!({"name": "bad name", "colors": colors}))).await;
+    assert_eq!(s, 422, "{body}");
+    let (s, body) = c.call("POST", "/users/customThemes", Some(json!({"name": "mine", "colors": ["#fff"]}))).await;
+    assert_eq!(s, 422, "{body}");
+    let (s, body) = c.call("POST", "/users/customThemes", Some(json!({"name": "mine", "colors": colors}))).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["data"]["name"], "mine");
+    let id = body["data"]["_id"].as_str().unwrap().to_string();
+
+    let mut edited = colors.clone();
+    edited[0] = json!("#000000");
+    let (s, body) = c.call("PATCH", "/users/customThemes", Some(json!({"themeId": id, "theme": {"name": "renamed", "colors": edited}}))).await;
+    assert_eq!(s, 200, "{body}");
+    let (_, list) = c.call("GET", "/users/customThemes", None).await;
+    assert_eq!(list["data"][0]["name"], "renamed");
+    assert_eq!(list["data"][0]["colors"][0], "#000000");
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["customThemes"][0]["_id"], id.as_str());
+
+    for i in 1..20 {
+        let (s, _) = c.call("POST", "/users/customThemes", Some(json!({"name": format!("t{i}"), "colors": colors}))).await;
+        assert_eq!(s, 200);
+    }
+    let (s, body) = c.call("POST", "/users/customThemes", Some(json!({"name": "too_many", "colors": colors}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("Maximum number of custom themes reached")));
+
+    let (s, _) = c.call("DELETE", "/users/customThemes", Some(json!({"themeId": id}))).await;
+    assert_eq!(s, 200);
+    let (s, _) = c.call("DELETE", "/users/customThemes", Some(json!({"themeId": id}))).await;
+    assert_eq!(s, 404);
+}
+
+/// A second result, after the user has typed for a while (the daily and
+/// weekly leaderboards need some time typed before the result).
+fn later_result(uid: &str, wpm: f64) -> Value {
+    let mut r = result(uid, wpm);
+    r.as_object_mut().unwrap().remove("hash");
+    r["restartCount"] = json!(2);
+    r["hash"] = json!(engine::object_hash::object_hash(&r));
+    r
+}
+
+#[tokio::test]
+async fn connections() {
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["leaderboards"]["minTimeTyping"] = json!(0);
+    let mut a = Client::with_state(Arc::new(state));
+    let (s, _) = a.call("GET", "/connections", None).await;
+    assert_eq!(s, 401);
+    let uid_a = a.sign_up("alpha").await;
+    let mut b = a.other();
+    let uid_b = b.sign_up("bravo").await;
+    let mut c = a.other();
+    let uid_c = c.sign_up("charlie").await;
+
+    // create: validation, unknown user, yourself, then a request
+    let (s, body) = a.call("POST", "/connections", Some(json!({}))).await;
+    assert_eq!((s.as_u16(), body["validationErrors"].clone()), (422, json!(["\"receiverName\" Required"])));
+    let (s, body) = a.call("POST", "/connections", Some(json!({"receiverName": "bravo", "x": 1}))).await;
+    assert_eq!((s.as_u16(), body["validationErrors"].clone()), (422, json!(["Unrecognized key(s) in object: 'x'"])));
+    let (s, body) = a.call("POST", "/connections", Some(json!({"receiverName": "nobody"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (404, Some("User not found")));
+    let (s, body) = a.call("POST", "/connections", Some(json!({"receiverName": "ALPHA"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (400, Some("You cannot be your own friend, sorry.")));
+    let (s, body) = a.call("POST", "/connections", Some(json!({"receiverName": "BRAVO"}))).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["message"], "Connection created");
+    let ab = body["data"].clone();
+    let ab_id = ab["_id"].as_str().unwrap().to_string();
+    assert_eq!(ab_id.len(), 24);
+    assert!(ab["lastModified"].as_i64().unwrap() > 0);
+    assert_eq!(
+        ab,
+        json!({"_id": ab_id, "initiatorUid": uid_a, "initiatorName": "alpha", "receiverUid": uid_b, "receiverName": "bravo",
+               "lastModified": ab["lastModified"], "status": "pending"})
+    );
+    // one connection per pair, whoever asks
+    for (client, name) in [(&a, "bravo"), (&b, "alpha")] {
+        let (s, body) = client.call("POST", "/connections", Some(json!({"receiverName": name}))).await;
+        assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("Connection request already sent")));
+    }
+
+    // list with filters
+    let (s, list) = b.call("GET", "/connections", None).await;
+    assert_eq!(s, 200, "{list}");
+    assert_eq!(list["message"], "Connections retrieved");
+    assert_eq!(list["data"], json!([ab]));
+    assert!(list["data"][0].get("key").is_none());
+    let (_, list) = b.call("GET", "/connections?type=outgoing", None).await;
+    assert_eq!(list["data"], json!([]));
+    let (_, list) = b.call("GET", "/connections?type=incoming&type=outgoing", None).await;
+    assert_eq!(list["data"].as_array().unwrap().len(), 1);
+    let (_, list) = a.call("GET", "/connections?type=outgoing&status=accepted", None).await;
+    assert_eq!(list["data"], json!([]));
+    let (_, list) = a.call("GET", "/connections?status=pending&status=blocked", None).await;
+    assert_eq!(list["data"].as_array().unwrap().len(), 1);
+    let (s, body) = a.call("GET", "/connections?status=friends&foo=1", None).await;
+    assert_eq!(s, 422);
+    assert_eq!(body["validationErrors"], json!(["\"status\" Invalid input", "Unrecognized key(s) in object: 'foo'"]));
+
+    // accept: only the receiver may
+    let (s, body) = a.call("PATCH", &format!("/connections/{ab_id}"), Some(json!({"status": "accepted"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (404, Some("No permission or connection not found")));
+    let (s, body) = b.call("PATCH", &format!("/connections/{ab_id}"), Some(json!({"status": "pending"}))).await;
+    assert_eq!(s, 422, "{body}");
+    let (s, body) = b.call("PATCH", &format!("/connections/{ab_id}"), Some(json!({"status": "accepted"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (200, Some("Connection updated")));
+    let (s, body) = a.call("POST", "/connections", Some(json!({"receiverName": "bravo"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("Connection already exists")));
+    let (_, list) = a.call("GET", "/connections?status=accepted", None).await;
+    assert_eq!(list["data"][0]["status"], "accepted");
+
+    // block: the blocked initiator can neither ask again nor delete it
+    let (s, body) = c.call("POST", "/connections", Some(json!({"receiverName": "alpha"}))).await;
+    assert_eq!(s, 200, "{body}");
+    let ca_id = body["data"]["_id"].as_str().unwrap().to_string();
+    let (s, _) = a.call("PATCH", &format!("/connections/{ca_id}"), Some(json!({"status": "blocked"}))).await;
+    assert_eq!(s, 200);
+    let (s, body) = c.call("POST", "/connections", Some(json!({"receiverName": "alpha"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("Connection blocked by receiver")));
+    let (s, _) = c.call("DELETE", &format!("/connections/{ca_id}"), None).await;
+    assert_eq!(s, 404);
+    // the blocked users tab
+    let (_, blocked) = a.call("GET", "/connections?status=blocked", None).await;
+    assert_eq!(blocked["data"].as_array().unwrap().len(), 1);
+    assert_eq!(blocked["data"][0]["initiatorName"], "charlie");
+
+    // a name change shows on both sides of the user's connections
+    let (s, body) = b.call("PATCH", "/users/name", Some(json!({"name": "bravo2"}))).await;
+    assert_eq!(s, 200, "{body}");
+    let (_, list) = a.call("GET", "/connections?status=accepted", None).await;
+    assert_eq!(list["data"][0]["receiverName"], "bravo2");
+
+    // results for the leaderboards: alpha 100, bravo 120, charlie 130
+    for (client, uid, wpm) in [(&a, &uid_a, 100.0), (&b, &uid_b, 120.0), (&c, &uid_c, 130.0)] {
+        let (s, body) = client.call("POST", "/results", Some(json!({"result": result(uid, wpm)}))).await;
+        assert_eq!(s, 200, "{body}");
+    }
+
+    // friends list: the friend with the connection's id, then the user
+    let (s, friends) = a.call("GET", "/users/friends", None).await;
+    assert_eq!(s, 200, "{friends}");
+    assert_eq!(friends["message"], "Friends retrieved");
+    let friends = friends["data"].as_array().unwrap().clone();
+    assert_eq!(friends.len(), 2);
+    let f = &friends[0];
+    assert_eq!((f["uid"].as_str(), f["name"].as_str(), f["connectionId"].as_str()), (Some(uid_b.as_str()), Some("bravo2"), Some(ab_id.as_str())));
+    assert!(f["lastModified"].as_i64().unwrap() >= ab["lastModified"].as_i64().unwrap());
+    assert_eq!(f["top15"]["wpm"], 120);
+    assert!(f.get("top60").is_none());
+    assert_eq!(f["completedTests"], 1);
+    assert_eq!(f["streak"]["length"], 1);
+    for k in ["personalBests", "inventory", "isPremium", "email", "_id"] {
+        assert!(f.get(k).is_none(), "{k}");
+    }
+    let me = &friends[1];
+    assert_eq!(me["uid"], uid_a.as_str());
+    assert!(me.get("connectionId").is_none() && me.get("lastModified").is_none());
+    let (_, friends) = c.call("GET", "/users/friends", None).await;
+    assert_eq!(friends["data"], json!([]), "a blocked connection is not a friendship");
+
+    // all-time, friends only: global ranks kept, friendsRank among friends
+    server::leaderboards::rebuild_all(&a.state);
+    let lb = "/leaderboards?language=english&mode=time&mode2=15";
+    let (_, all) = a.call("GET", lb, None).await;
+    assert_eq!(all["data"]["count"], 3);
+    let (s, fr) = a.call("GET", &format!("{lb}&friendsOnly=true"), None).await;
+    assert_eq!(s, 200, "{fr}");
+    assert_eq!(fr["data"]["count"], 2);
+    let e = &fr["data"]["entries"];
+    assert_eq!((e[0]["name"].as_str(), e[0]["rank"].as_i64(), e[0]["friendsRank"].as_i64()), (Some("bravo2"), Some(2), Some(1)));
+    assert_eq!((e[1]["uid"].as_str(), e[1]["rank"].as_i64(), e[1]["friendsRank"].as_i64()), (Some(uid_a.as_str()), Some(3), Some(2)));
+    let (_, page) = a.call("GET", &format!("{lb}&friendsOnly=true&page=1&pageSize=10"), None).await;
+    assert_eq!((page["data"]["count"].as_i64(), page["data"]["entries"].clone()), (Some(2), json!([])));
+    let (_, rank) = a.call("GET", "/leaderboards/rank?language=english&mode=time&mode2=15&friendsOnly=true", None).await;
+    assert_eq!((rank["data"]["rank"].as_i64(), rank["data"]["friendsRank"].as_i64()), (Some(3), Some(2)));
+    let (_, rank) = a.call("GET", "/leaderboards/rank?language=english&mode=time&mode2=15", None).await;
+    assert!(rank["data"].get("friendsRank").is_none());
+    let (_, fr) = c.call("GET", &format!("{lb}&friendsOnly=true"), None).await;
+    assert_eq!((fr["data"]["count"].as_i64(), fr["data"]["entries"].clone()), (Some(0), json!([])));
+    let (_, rank) = c.call("GET", "/leaderboards/rank?language=english&mode=time&mode2=15&friendsOnly=true", None).await;
+    assert!(rank["data"].is_null());
+    // signed out, friendsOnly is ignored
+    let mut anon = a.other();
+    anon.token = None;
+    let (_, fr) = anon.call("GET", &format!("{lb}&friendsOnly=true"), None).await;
+    assert_eq!(fr["data"]["count"], 3);
+
+    // daily and weekly: alpha 110, bravo 125, charlie 140
+    a.state.db.conn().execute("UPDATE results SET timestamp = timestamp - 600000", []).unwrap();
+    for (client, uid, wpm) in [(&a, &uid_a, 110.0), (&b, &uid_b, 125.0), (&c, &uid_c, 140.0)] {
+        let (s, body) = client.call("POST", "/results", Some(json!({"result": later_result(uid, wpm)}))).await;
+        assert_eq!(s, 200, "{body}");
+    }
+    let daily = "/leaderboards/daily?language=english&mode=time&mode2=15";
+    let (_, all) = a.call("GET", daily, None).await;
+    assert_eq!(all["data"]["count"], 3);
+    let (s, fr) = a.call("GET", &format!("{daily}&friendsOnly=true"), None).await;
+    assert_eq!(s, 200, "{fr}");
+    assert_eq!((fr["data"]["count"].as_i64(), fr["data"]["minWpm"].as_f64()), (Some(2), Some(110.0)));
+    let e = &fr["data"]["entries"];
+    assert_eq!((e[0]["uid"].as_str(), e[0]["rank"].as_i64(), e[0]["friendsRank"].as_i64()), (Some(uid_b.as_str()), Some(2), Some(1)));
+    assert_eq!((e[1]["uid"].as_str(), e[1]["rank"].as_i64(), e[1]["friendsRank"].as_i64()), (Some(uid_a.as_str()), Some(3), Some(2)));
+    let (_, rank) = a.call("GET", "/leaderboards/daily/rank?language=english&mode=time&mode2=15&friendsOnly=true", None).await;
+    assert_eq!((rank["data"]["rank"].as_i64(), rank["data"]["friendsRank"].as_i64()), (Some(3), Some(2)));
+    let (_, fr) = c.call("GET", &format!("{daily}&friendsOnly=true"), None).await;
+    assert_eq!(fr["data"], json!({"entries": [], "count": 0, "minWpm": 0, "pageSize": 50}));
+    let (_, rank) = c.call("GET", "/leaderboards/daily/rank?language=english&mode=time&mode2=15&friendsOnly=true", None).await;
+    assert!(rank["data"].is_null());
+
+    let (_, all) = a.call("GET", "/leaderboards/xp/weekly", None).await;
+    assert_eq!(all["data"]["count"], 3);
+    let (s, fr) = a.call("GET", "/leaderboards/xp/weekly?friendsOnly=true", None).await;
+    assert_eq!(s, 200, "{fr}");
+    assert_eq!(fr["data"]["count"], 2);
+    let e = fr["data"]["entries"].as_array().unwrap();
+    let mut uids: Vec<&str> = e.iter().map(|e| e["uid"].as_str().unwrap()).collect();
+    uids.sort();
+    let mut expected = vec![uid_a.as_str(), uid_b.as_str()];
+    expected.sort();
+    assert_eq!(uids, expected);
+    assert_eq!((e[0]["friendsRank"].as_i64(), e[1]["friendsRank"].as_i64()), (Some(1), Some(2)));
+    assert!(e[0]["totalXp"].as_i64().unwrap() >= e[1]["totalXp"].as_i64().unwrap());
+    let (_, rank) = a.call("GET", "/leaderboards/xp/weekly/rank?friendsOnly=true", None).await;
+    let mine = e.iter().find(|e| e["uid"] == uid_a.as_str()).unwrap();
+    assert_eq!((rank["data"]["rank"].clone(), rank["data"]["friendsRank"].clone()), (mine["rank"].clone(), mine["friendsRank"].clone()));
+    let (_, fr) = c.call("GET", "/leaderboards/xp/weekly?friendsOnly=true", None).await;
+    assert_eq!(fr["data"]["count"], 0);
+
+    // delete: an accepted initiator may, once
+    let (s, body) = a.call("DELETE", &format!("/connections/{ab_id}"), None).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (200, Some("Connection deleted")));
+    let (s, _) = a.call("DELETE", &format!("/connections/{ab_id}"), None).await;
+    assert_eq!(s, 404);
+    let (_, friends) = a.call("GET", "/users/friends", None).await;
+    assert_eq!(friends["data"], json!([]));
+
+    // deleting an account removes its connections, whichever side
+    let (s, _) = c.call("DELETE", "/users", None).await;
+    assert_eq!(s, 200);
+    let (_, list) = a.call("GET", "/connections", None).await;
+    assert_eq!(list["data"], json!([]));
+
+    // switched off
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["connections"]["enabled"] = json!(false);
+    let mut off = Client::with_state(Arc::new(state));
+    off.sign_up("offline").await;
+    for path in ["/connections", "/users/friends"] {
+        let (s, body) = off.call("GET", path, None).await;
+        assert_eq!((s.as_u16(), body["message"].as_str()), (503, Some("Connections are not available at this time.")));
+    }
+    let (s, body) = off.call("GET", "/leaderboards/xp/weekly?friendsOnly=true", None).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (503, Some("This feature is currently unavailable.")));
+}
+
+#[tokio::test]
+async fn inbox() {
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["users"]["inbox"]["maxMail"] = json!(3);
+    let mut c = Client::with_state(Arc::new(state));
+    let uid = c.sign_up("mailman").await;
+
+    let (s, body) = c.call("GET", "/users/inbox", None).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["data"], json!({"inbox": [], "maxMail": 3}));
+
+    let mail = |subject: &str, rewards: Value| server::inbox::build_monkey_mail(subject, "body", rewards.as_array().unwrap().clone());
+    let xp = mail("xp", json!([{"type": "xp", "item": 500}]));
+    let badge = mail("badge", json!([{"type": "badge", "item": {"id": 14}}]));
+    let plain = mail("plain", json!([]));
+    {
+        let conn = c.state.db.conn();
+        let cfg = &c.state.configuration;
+        server::inbox::add_to_inbox(&conn, &uid, vec![xp.clone()], cfg).unwrap();
+        server::inbox::add_to_inbox(&conn, &uid, vec![badge.clone(), plain.clone()], cfg).unwrap();
+    }
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["inboxUnreadSize"], 3);
+    assert!(user["data"].get("inbox").is_none());
+
+    let (s, body) = c.call("GET", "/users/inbox", None).await;
+    assert_eq!(s, 200);
+    let inbox = body["data"]["inbox"].as_array().unwrap();
+    // newest first: the later batch is prepended
+    let subjects: Vec<&str> = inbox.iter().map(|m| m["subject"].as_str().unwrap()).collect();
+    assert_eq!(subjects, ["badge", "plain", "xp"]);
+    assert_eq!(inbox[2], xp);
+
+    // validation
+    let (s, body) = c.call("PATCH", "/users/inbox", Some(json!({"mailIdsToMarkRead": [], "mailIdsToDelete": ["nope", 1], "x": 1}))).await;
+    assert_eq!(s, 422);
+    assert_eq!(
+        body["validationErrors"],
+        json!([
+            "\"mailIdsToDelete.0\" Invalid uuid",
+            "\"mailIdsToDelete.1\" Expected string, received number",
+            "\"mailIdsToMarkRead\" Array must contain at least 1 element(s)",
+            "Unrecognized key(s) in object: 'x'"
+        ])
+    );
+
+    // claiming xp: marked read, rewards removed; claiming twice gives nothing more
+    let xp_id = xp["id"].as_str().unwrap();
+    for _ in 0..2 {
+        let (s, body) = c.call("PATCH", "/users/inbox", Some(json!({"mailIdsToMarkRead": [xp_id]}))).await;
+        assert_eq!((s.as_u16(), body["message"].as_str()), (200, Some("Inbox updated")), "{body}");
+    }
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["xp"], 500);
+    assert_eq!(user["data"]["inboxUnreadSize"], 2);
+    let (_, body) = c.call("GET", "/users/inbox", None).await;
+    let claimed = body["data"]["inbox"].as_array().unwrap().iter().find(|m| m["id"] == xp_id).unwrap().clone();
+    assert_eq!((claimed["read"].clone(), claimed["rewards"].clone()), (json!(true), json!([])));
+
+    // deleting unread mail claims it: the badge joins the inventory once
+    let again = mail("badge again", json!([{"type": "badge", "item": {"id": 14}}]));
+    server::inbox::add_to_inbox(&c.state.db.conn(), &uid, vec![again.clone()], &c.state.configuration).unwrap();
+    let (s, _) = c.call("PATCH", "/users/inbox", Some(json!({"mailIdsToDelete": [badge["id"], again["id"]]}))).await;
+    assert_eq!(s, 200);
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["inventory"]["badges"], json!([{"id": 14}]));
+    let (_, body) = c.call("GET", "/users/inbox", None).await;
+    let subjects: Vec<&str> = body["data"]["inbox"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect();
+    // "again" pushed the oldest ("xp") out at maxMail 3, then was deleted
+    assert_eq!(subjects, ["plain"]);
+
+    // maxMail: only the newest are kept
+    let batch: Vec<Value> = (0..5).map(|i| mail(&format!("m{i}"), json!([]))).collect();
+    server::inbox::add_to_inbox(&c.state.db.conn(), &uid, batch, &c.state.configuration).unwrap();
+    let (_, body) = c.call("GET", "/users/inbox", None).await;
+    let subjects: Vec<&str> = body["data"]["inbox"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect();
+    assert_eq!(subjects, ["m0", "m1", "m2"]);
+}
+
+#[tokio::test]
+async fn inbox_disabled() {
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["users"]["inbox"]["enabled"] = json!(false);
+    let mut c = Client::with_state(Arc::new(state));
+    let uid = c.sign_up("nomail").await;
+    let mail = server::inbox::build_monkey_mail("s", "b", vec![]);
+    server::inbox::add_to_inbox(&c.state.db.conn(), &uid, vec![mail], &c.state.configuration).unwrap();
+    let (s, body) = c.call("GET", "/users/inbox", None).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (503, Some("Your inbox is not available at this time.")));
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["inboxUnreadSize"], 0);
+}
+
+#[tokio::test]
+async fn daily_leaderboard_rewards() {
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["leaderboards"]["minTimeTyping"] = json!(0);
+    let mut a = Client::with_state(Arc::new(state));
+    let uid_a = a.sign_up("alpha").await;
+    let mut b = a.other();
+    let uid_b = b.sign_up("bravo").await;
+    for (c, uid, wpm) in [(&a, &uid_a, 110.0), (&b, &uid_b, 120.0)] {
+        let (s, body) = c.call("POST", "/results", Some(json!({"result": result(uid, wpm)}))).await;
+        assert_eq!(s, 200, "{body}");
+    }
+    a.state.db.conn().execute("UPDATE results SET timestamp = timestamp - 600000", []).unwrap();
+    for (c, uid, wpm) in [(&a, &uid_a, 110.0), (&b, &uid_b, 120.4)] {
+        let (s, body) = c.call("POST", "/results", Some(json!({"result": later_result(uid, wpm)}))).await;
+        assert_eq!(s, 200, "{body}");
+        assert!(body["data"]["dailyLeaderboardRank"].is_number(), "{body}");
+    }
+
+    let today = server::leaderboards::start_of_day(server::api::now_ms());
+    let day = server::leaderboards::DAY;
+    // today's board is not finished
+    assert_eq!(server::rewards::daily_leaderboard_rewards(&a.state, today + day + 30_000.0).unwrap(), 0);
+    // a minute after it ends: one mail each
+    assert_eq!(server::rewards::daily_leaderboard_rewards(&a.state, today + day + 61_000.0).unwrap(), 2);
+    // and only once
+    assert_eq!(server::rewards::daily_leaderboard_rewards(&a.state, today + day + 3_600_000.0).unwrap(), 0);
+
+    let (_, user) = b.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["inboxUnreadSize"], 1);
+    let xp_before = user["data"]["xp"].as_i64().unwrap();
+    let (_, body) = b.call("GET", "/users/inbox", None).await;
+    let mail = &body["data"]["inbox"][0];
+    assert_eq!(mail["subject"], "Daily leaderboard placement");
+    assert_eq!(mail["body"], "Congratulations bravo on placing 1st with 120 wpm in the english time 15 daily leaderboard!");
+    assert_eq!(mail["rewards"], json!([{"type": "xp", "item": 10000}]));
+    assert_eq!(mail["read"], false);
+    let (_, body) = a.call("GET", "/users/inbox", None).await;
+    assert_eq!(body["data"]["inbox"][0]["body"], "Congratulations alpha on placing 2nd with 110 wpm in the english time 15 daily leaderboard!");
+    assert_eq!(body["data"]["inbox"][0]["rewards"], json!([{"type": "xp", "item": 9500}]));
+
+    let (s, _) = b.call("PATCH", "/users/inbox", Some(json!({"mailIdsToMarkRead": [mail["id"]]}))).await;
+    assert_eq!(s, 200);
+    let (_, user) = b.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["xp"].as_i64().unwrap(), xp_before + 10000);
+
+    // weekly: no reward brackets configured, so nothing is sent
+    let week = server::leaderboards::start_of_week(server::api::now_ms());
+    assert_eq!(server::rewards::weekly_xp_leaderboard_rewards(&a.state, week + 7.0 * day + 61_000.0).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn psas() {
+    let c = Client::new();
+    let (s, body) = c.call("GET", "/psas", None).await;
+    assert_eq!(s, 200);
+    assert_eq!(body, json!({"message": "PSAs retrieved", "data": []}));
+    c.state
+        .db
+        .conn()
+        .execute("INSERT INTO psas (id, message, date, level, sticky) VALUES ('6600aa', 'Maintenance tonight', 1700000000000, 1, 1), ('6600ab', 'Hello', NULL, NULL, NULL)", [])
+        .unwrap();
+    let (_, body) = c.call("GET", "/psas", None).await;
+    assert_eq!(
+        body["data"],
+        json!([
+            {"_id": "6600aa", "message": "Maintenance tonight", "date": 1700000000000i64, "level": 1, "sticky": true},
+            {"_id": "6600ab", "message": "Hello"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn user_reports() {
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["quotes"]["reporting"]["contentReportLimit"] = json!(2);
+    let mut a = Client::with_state(Arc::new(state));
+    let uid_a = a.sign_up("reporter").await;
+    let mut b = a.other();
+    let uid_b = b.sign_up("reported").await;
+    let mut c = a.other();
+    c.sign_up("third").await;
+    let mut d = a.other();
+    d.sign_up("fourth").await;
+
+    let (s, body) = a.call("POST", "/users/report", Some(json!({"uid": uid_b, "reason": "Bad", "comment": "a/b", "extra": 1}))).await;
+    assert_eq!(s, 422);
+    assert_eq!(
+        body["validationErrors"],
+        json!([
+            "\"reason\" Invalid enum value. Expected 'Inappropriate name' | 'Inappropriate bio' | 'Inappropriate social links' | 'Suspected cheating', received 'Bad'",
+            "\"comment\" Invalid",
+            "\"captcha\" Required",
+            "Unrecognized key(s) in object: 'extra'"
+        ])
+    );
+    let (s, body) = a.call("POST", "/users/report", Some(json!({"uid": uid_b, "reason": "Inappropriate name", "comment": "x".repeat(251), "captcha": "t"}))).await;
+    assert_eq!((s.as_u16(), body["validationErrors"].clone()), (422, json!(["\"comment\" String must contain at most 250 character(s)"])));
+
+    let report = |uid: &str| json!({"uid": uid, "reason": "Inappropriate name", "comment": "", "captcha": "token"});
+    let (s, body) = a.call("POST", "/users/report", Some(report(&uid_a))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (400, Some("You cannot report yourself.")));
+    let (s, body) = a.call("POST", "/users/report", Some(report(&uid_b))).await;
+    assert_eq!((s.as_u16(), body.clone()), (200, json!({"message": "User reported", "data": null})));
+    let (s, body) = a.call("POST", "/users/report", Some(report(&uid_b))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("You have already reported this content.")));
+    let (s, _) = c.call("POST", "/users/report", Some(json!({"uid": uid_b, "reason": "Suspected cheating", "captcha": "t"}))).await;
+    assert_eq!(s, 200);
+    let (s, body) = d.call("POST", "/users/report", Some(report(&uid_b))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("A report limit for this content has been reached.")));
+    let stored: (String, String, String) = a
+        .state
+        .db
+        .conn()
+        .query_row("SELECT type, uid, reason FROM reports WHERE content_id = ?1 ORDER BY timestamp, rowid LIMIT 1", [&uid_b], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(stored, ("user".into(), uid_a.clone(), "Inappropriate name".into()));
+
+    // canReport: false
+    a.state.db.conn().execute("UPDATE users SET doc = json_set(doc, '$.canReport', json('false')) WHERE uid = ?1", [&uid_a]).unwrap();
+    let (s, body) = a.call("POST", "/users/report", Some(report(&uid_b))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (403, Some("You don't have permission to do this.")));
+}
+
+#[tokio::test]
+async fn user_reports_backlog_and_disabled() {
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["quotes"]["reporting"]["maxReports"] = json!(0);
+    let mut a = Client::with_state(Arc::new(state));
+    a.sign_up("reporter").await;
+    let (s, body) = a.call("POST", "/users/report", Some(json!({"uid": "someone", "reason": "Inappropriate bio", "captcha": ""}))).await;
+    assert_eq!(s, 503);
+    assert_eq!(body["message"], "Reports are not being accepted at this time due to a large backlog of reports. Please try again later.");
+
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["quotes"]["reporting"]["enabled"] = json!(false);
+    let mut a = Client::with_state(Arc::new(state));
+    a.sign_up("reporter").await;
+    let (s, body) = a.call("POST", "/users/report", Some(json!({}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (503, Some("User reporting is unavailable.")));
 }

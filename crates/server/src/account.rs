@@ -32,12 +32,14 @@ fn purge_weekly_xp(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
 }
 
 /// `DELETE /users`: `deleteUserAccount`. Sessions, results, configs,
-/// presets and Ape keys go with the user row.
+/// presets and Ape keys go with the user row; connections have two uids,
+/// so they are deleted explicitly.
 pub async fn delete(State(state): State<Arc<AppState>>, FreshAuth(auth): FreshAuth) -> ApiResult {
     let conn = state.db.conn();
     conn.execute("DELETE FROM users WHERE uid = ?1", params![auth.uid])?;
     purge_daily(&conn, &auth.uid)?;
     purge_weekly_xp(&conn, &auth.uid)?;
+    crate::connections::delete_by_uid(&conn, &auth.uid)?;
     Result::Ok(Ok("User deleted", Value::Null))
 }
 
@@ -118,6 +120,7 @@ pub async fn update_name(State(state): State<Arc<AppState>>, FreshAuth(auth): Fr
         }
     }
     conn.execute("UPDATE users SET name = ?2, doc = ?3 WHERE uid = ?1", params![auth.uid, body.name, user.to_string()])?;
+    crate::connections::update_name(&conn, &auth.uid, &body.name)?;
     Result::Ok(Ok("User's name updated", Value::Null))
 }
 

@@ -422,6 +422,10 @@ pub fn boot(ui: Ui) {
     // a direct load of /settings: open it once the first test is ready
     let initial = window().location().pathname().ok().unwrap_or_default();
     crate::account::init();
+    crate::connections::init();
+    crate::alerts::init_after_account();
+    // after the user data step, like the test route's url actions
+    crate::custom_theme::apply_url_action();
     let initial_page = match initial.as_str() {
         "/settings" => Some(Page::Settings),
         "/about" => Some(Page::About),
@@ -429,6 +433,7 @@ pub fn boot(ui: Ui) {
         "/account" => Some(Page::Account),
         "/leaderboards" => Some(Page::Leaderboards),
         "/account-settings" => Some(Page::AccountSettings),
+        "/friends" => Some(Page::Friends),
         p if p == "/profile" || p.starts_with("/profile/") => Some(crate::profile::set_from_path(p)),
         _ => None,
     };
@@ -463,6 +468,7 @@ pub fn sync_url(page: Page) {
         Page::Account => "/account",
         Page::Leaderboards => "/leaderboards",
         Page::AccountSettings => "/account-settings",
+        Page::Friends => "/friends",
         Page::ProfileSearch => "/profile",
         Page::Profile => {
             profile_path = format!("/profile/{}", js_sys::encode_uri_component(&crate::profile::current_name()));
@@ -477,6 +483,7 @@ pub fn sync_url(page: Page) {
         Page::Account => "Account | Monkeytype",
         Page::Leaderboards => "Leaderboards | Monkeytype",
         Page::AccountSettings => "AccountSettings | Monkeytype",
+        Page::Friends => "Friends | Monkeytype",
         Page::ProfileSearch | Page::Profile => "Profile | Monkeytype",
         Page::Test | Page::Result => "Monkeytype | A minimalistic, customizable typing test",
     };
@@ -503,6 +510,7 @@ pub fn on_popstate() {
         Some("/account") => show_page(Page::Account),
         Some("/leaderboards") => show_page(Page::Leaderboards),
         Some("/account-settings") => show_page(Page::AccountSettings),
+        Some("/friends") => show_page(Page::Friends),
         Some(p) if p == "/profile" || p.starts_with("/profile/") => {
             let page = crate::profile::set_from_path(p);
             show_page(page)
@@ -535,6 +543,18 @@ pub fn load_layout() {
             }
         }
     });
+}
+
+/// `setConfig(key, value, { nosave: true })`: change the config for this
+/// page only.
+pub fn set_config_nosave(f: impl FnOnce(&mut Config)) {
+    let cfg = with(|c| {
+        f(&mut c.session.config);
+        c.session.config.clone()
+    });
+    if let Some(cfg) = cfg {
+        with(|c| c.ui.config.set(cfg));
+    }
 }
 
 /// Change the config, persist it, and restart (what the config bar does).
@@ -601,7 +621,7 @@ pub fn show_page(page: Page) {
     // the routes' auth guards
     let page = match page {
         Page::Login if crate::account::is_authenticated() => Page::Account,
-        Page::Account | Page::AccountSettings if !crate::account::is_authenticated() && !crate::account::is_loading() => Page::Login,
+        Page::Account | Page::AccountSettings | Page::Friends if !crate::account::is_authenticated() && !crate::account::is_loading() => Page::Login,
         p => p,
     };
     with(|c| {
@@ -681,6 +701,7 @@ pub fn import_config() {
         button_text: "import".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(|v: Vec<String>| apply_config_json(&v[0])),
     });
@@ -747,6 +768,11 @@ pub fn restart(opts: RestartOptions) {
         c.session.restart_test(opts, perf_now(), &ui)
     });
     let Some(RestartOutcome::Proceed { .. }) = outcome else { return };
+    // test-ui.ts: restarting from the result page picks the next random theme
+    let from_result = with(|c| c.ui.page.get_untracked() == Page::Result).unwrap_or(false);
+    if from_result && with(|c| c.session.config.random_theme != engine::config::RandomTheme::Off).unwrap_or(false) {
+        crate::theme::randomize();
+    }
     wasm_bindgen_futures::spawn_local(async move {
         // the words input lives on the test page; show it before init
         with(|c| c.ui.page.set(Page::Test));
@@ -1652,6 +1678,7 @@ pub fn custom_font_prompt(ui: Ui) {
         button_text: "apply".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let name = v[0].clone();
@@ -1741,6 +1768,7 @@ pub fn copy_slow_words_list() {
         button_text: "copy".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| copy_slow_words(ui, &words, &bursts, &v[0])),
     });
@@ -1786,6 +1814,7 @@ pub fn show_test_duration_modal() {
             }
         })),
         note_html: Some(format!("You can use \u{201c}h\u{201d} for hours and \u{201c}m\u{201d} for minutes, for example \u{201c}1h30m\u{201d}.<br><br>{BAIL_OUT_NOTE}")),
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let v = v[0].clone();
@@ -1815,6 +1844,7 @@ pub fn show_word_amount_modal() {
         button_text: "apply".into(),
         live: None,
         note_html: Some(BAIL_OUT_NOTE.into()),
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let v = v[0].clone();

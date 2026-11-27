@@ -104,9 +104,8 @@ fn from_url(signed_in: bool) -> (Selection, usize, bool) {
     let go_to_user = flag("goToUserPage");
     let kind = get("type").filter(|t| matches!(t.as_str(), "allTime" | "daily" | "weekly"));
     let Some(kind) = kind else { return (last_selection(), page, go_to_user) };
-    // friends lists are not ported: connections are off
-    let _ = signed_in;
-    let friends_only = false;
+    // only signed-in users have friends
+    let friends_only = signed_in && flag("friendsOnly");
     if kind == "weekly" {
         return (Selection { kind, friends_only, previous: flag("lastWeek"), ..Selection::default() }, page, go_to_user);
     }
@@ -629,7 +628,24 @@ pub fn LeaderboardPage() -> impl IntoView {
                     .collect(),
             )
         });
-        view! { {types}{modes}{languages} }
+        // the everyone / friends only group, for signed-in users when
+        // connections are enabled
+        let friends = (signed_in() && config.with(|c| c["connections"]["enabled"].as_bool() == Some(true))).then(|| {
+            group(
+                [(false, "everyone", "fa-users"), (true, "friends only", "fa-user-friends")]
+                    .into_iter()
+                    .map(|(id, text, icon)| {
+                        (
+                            text.to_string(),
+                            icon,
+                            Box::new(move |s: &Selection| s.friends_only == id) as IsActive,
+                            Box::new(move || select(Box::new(move |s: &mut Selection| s.friends_only = id))) as OnClick,
+                        )
+                    })
+                    .collect(),
+            )
+        });
+        view! { {types}{friends}{modes}{languages} }
     };
 
     let nav = move |top: bool| {
@@ -700,7 +716,7 @@ pub fn LeaderboardPage() -> impl IntoView {
                         let data = entries.get().and_then(Result::ok);
                         let s = selection.get();
                         view! {
-                            <UserRank xp=s.weekly() data=rank.get() total=data.as_ref().and_then(|d| d["count"].as_u64())
+                            <UserRank xp=s.weekly() friends_only=s.friends_only data=rank.get() total=data.as_ref().and_then(|d| d["count"].as_u64())
                                 min_wpm=data.as_ref().and_then(|d| d["minWpm"].as_f64())
                                 memory=memory_difference(&s, rank.with(|r| r.as_ref().and_then(|r| r["rank"].as_i64())), account)
                                 config=config xl=xl/>
@@ -714,6 +730,7 @@ pub fn LeaderboardPage() -> impl IntoView {
                         Some(Ok(data)) => {
                             let xp = selection.with_untracked(Selection::weekly);
                             let kind = selection.with_untracked(|s| s.kind.clone());
+                            let friends_only = selection.with_untracked(|s| s.friends_only);
                             let list = data["entries"].as_array().cloned().unwrap_or_default();
                             view! {
                                 <div>
@@ -722,7 +739,7 @@ pub fn LeaderboardPage() -> impl IntoView {
                                         {nav(true)}
                                     </div>
                                     <div>
-                                        {lb_table(ui, xp, list, None, false, user_uid(), scroll_to_user)}
+                                        {lb_table(ui, xp, friends_only, list, None, false, user_uid(), scroll_to_user)}
                                     </div>
                                     <div class="mt-4 grid grid-cols-1 items-center justify-between text-sm sm:text-base">{nav(false)}</div>
                                 </div>
@@ -750,6 +767,7 @@ fn go_to_page_modal(on_page: impl Fn(usize) + Send + Sync + 'static) {
         button_text: "Go".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             if let Ok(n) = v[0].trim().parse::<usize>()
@@ -776,6 +794,8 @@ pub fn user_cell(entry: &Value, extra: &str) -> impl IntoView {
     let name = entry["name"].as_str().unwrap_or_default().to_string();
     let href = format!("/profile/{name}");
     let to = name.clone();
+    let is_friend = crate::connections::has_connection(entry["uid"].as_str().unwrap_or_default(), Some("accepted"));
+    let flags = crate::friends::user_flags(entry["banned"] == true, entry["lbOptOut"] == true, is_friend);
     view! {
         <div class=cn(&["grid grid-flow-col place-items-center gap-[0.5em]", extra])>
             <div class="relative w-[1.25em]" data-ui-element="navAvatar">
@@ -798,6 +818,8 @@ pub fn user_cell(entry: &Value, extra: &str) -> impl IntoView {
                     {name}
                 </a>
             </div>
+            {(!flags.is_empty()).then(|| view! { <div class="flex items-center justify-center gap-[0.5em] text-sub">{flags}</div> })}
+            {crate::badges::user_badge(entry["badgeId"].as_u64(), "", Some("md"), "up")}
         </div>
     }
 }
@@ -822,7 +844,8 @@ fn vis(breakpoint: Option<&str>, max: Option<&str>) -> String {
 
 /// `Table.tsx` (the leaderboard table); `user_override` replaces the name
 /// cell and hides the header (the user's rank row).
-fn lb_table(ui: Ui, xp: bool, entries: Vec<Value>, user_override: Option<AnyView>, add_header: bool, user_uid: Option<String>, scroll_to_user: RwSignal<bool>) -> AnyView {
+#[allow(clippy::too_many_arguments)]
+fn lb_table(ui: Ui, xp: bool, friends_only: bool, entries: Vec<Value>, user_override: Option<AnyView>, add_header: bool, user_uid: Option<String>, scroll_to_user: RwSignal<bool>) -> AnyView {
     let table_class = cn(&[
         "w-full border-separate border-spacing-0",
         "table-auto [&>tbody>tr>td]:py-3 [&>tbody>tr>td]:whitespace-nowrap [&>thead>tr>th]:align-middle",
@@ -843,9 +866,10 @@ fn lb_table(ui: Ui, xp: bool, entries: Vec<Value>, user_override: Option<AnyView
         }
     };
     let unit = f.typing_speed_unit.as_str().to_string();
-    let headers: Vec<AnyView> = if xp {
+    let rank_icon = if friends_only { "fas fa-users" } else { "fas fa-hashtag" };
+    let mut headers: Vec<AnyView> = if xp {
         vec![
-            view! { <th class=th("text-center", "") aria-label="Global rank" data-balloon-pos="down"><i class="fas fa-hashtag"></i></th> }.into_any(),
+            view! { <th class=th("text-center", "") aria-label="Global rank" data-balloon-pos="down"><i class=rank_icon></i></th> }.into_any(),
             view! { <th class=th("text-left", "")>"name"</th> }.into_any(),
             view! { <th class=th("text-right", &vis(Some("xl"), None))>"xp gained"</th> }.into_any(),
             view! { <th class=th("text-right", &vis(Some("xl"), None))>"time typed"</th> }.into_any(),
@@ -854,7 +878,7 @@ fn lb_table(ui: Ui, xp: bool, entries: Vec<Value>, user_override: Option<AnyView
         ]
     } else {
         vec![
-            view! { <th class=th("text-center", "") aria-label="Global rank" data-balloon-pos="down"><i class="fas fa-hashtag"></i></th> }.into_any(),
+            view! { <th class=th("text-center", "") aria-label="Global rank" data-balloon-pos="down"><i class=rank_icon></i></th> }.into_any(),
             view! { <th class=th("text-left", "")>"name"</th> }.into_any(),
             view! { <th class=th("text-right", &vis(Some("xl"), None))>{unit.clone()}</th> }.into_any(),
             view! { <th class=th("text-right", &vis(Some("xl"), None))>"accuracy"</th> }.into_any(),
@@ -865,6 +889,10 @@ fn lb_table(ui: Ui, xp: bool, entries: Vec<Value>, user_override: Option<AnyView
             view! { <th class=th("text-right", "")>"date"</th> }.into_any(),
         ]
     };
+    // the friends rank column, first when friends only
+    if friends_only {
+        headers.insert(0, view! { <th class=th("text-center", "") aria-label="Friends rank" data-balloon-pos="down"><i class="fas fa-user-friends"></i></th> }.into_any());
+    }
     let columns = headers.len();
     let user_override = StoredValue::new_local(user_override);
     let rows: Vec<AnyView> = entries
@@ -900,10 +928,19 @@ fn lb_table(ui: Ui, xp: bool, entries: Vec<Value>, user_override: Option<AnyView
                     view! { <td class=td("text-right", &vis(bp, Some("xl")))><div>{a}</div><div class="text-sub">{b}</div></td> }.into_any(),
                 ]
             };
-            let mut cells = vec![
+            let mut cells = Vec::new();
+            if friends_only {
+                let friends_rank = e["friendsRank"].as_u64().unwrap_or(0);
+                cells.push(if friends_rank == 1 {
+                    view! { <td class=td("text-center", "")><i class="fas fa-crown"></i></td> }.into_any()
+                } else {
+                    view! { <td class=td("text-center", "")>{friends_rank}</td> }.into_any()
+                });
+            }
+            cells.extend([
                 view! { <td class=td("text-center", "")>{rank_cell}</td> }.into_any(),
                 view! { <td class=td("text-left", "w-full")>{name_cell}</td> }.into_any(),
-            ];
+            ]);
             if xp {
                 let total = e["totalXp"].as_f64().unwrap_or(0.0);
                 let typed = e["timeTypedSeconds"].as_f64().unwrap_or(0.0);
@@ -974,6 +1011,7 @@ fn duration_text(seconds: f64) -> String {
 #[component]
 fn UserRank(
     xp: bool,
+    friends_only: bool,
     data: Option<Value>,
     total: Option<u64>,
     min_wpm: Option<f64>,
@@ -985,7 +1023,7 @@ fn UserRank(
     let account = use_context::<crate::account::Account>().unwrap();
     let content = match (&data, total) {
         (Some(d), Some(total)) if !d.is_null() => {
-            let rank = d["rank"].as_f64().unwrap_or(0.0);
+            let rank = if friends_only { d["friendsRank"].as_f64() } else { d["rank"].as_f64() }.unwrap_or(0.0);
             let percentile = if rank == 1.0 { "GOAT".to_string() } else { format!("Top {}%", engine::js::to_fixed(rank / total.max(1) as f64 * 100.0, 2)) };
             let over = move || {
                 let memory_view = memory.map(|m| {
@@ -1005,7 +1043,7 @@ fn UserRank(
                 .into_any()
             };
             let d = d.clone();
-            (move || lb_table(ui, xp, vec![d.clone()], Some(over()), xl.get(), None, RwSignal::new(false))).into_any()
+            (move || lb_table(ui, xp, friends_only, vec![d.clone()], Some(over()), xl.get(), None, RwSignal::new(false))).into_any()
         }
         (Some(d), Some(_)) if d.is_null() => {
             let user = account.user.get_untracked().unwrap_or(Value::Null);

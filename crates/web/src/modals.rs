@@ -87,16 +87,76 @@ pub fn show(id: ModalId) {
     }
 }
 
+/// A modal element that takes focus once mounted, like `dialog.showModal()`,
+/// so escape reaches the modal's key handler. A focused input inside the
+/// modal keeps its focus. Like a modal dialog, escape still closes it when
+/// focus has left it (eg. the focused button was re-rendered): the key goes
+/// to the modal instead of the page.
+pub(crate) fn focus_on_mount() -> NodeRef<leptos::html::Div> {
+    use wasm_bindgen::JsCast;
+    let modal = NodeRef::<leptos::html::Div>::new();
+    let listener = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        if e.key() != "Escape" {
+            return;
+        }
+        let Some(el) = modal.get_untracked() else { return };
+        let el: web_sys::HtmlElement = el.into();
+        if !el.is_connected() {
+            return;
+        }
+        let inside = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|a| el.contains(Some(&a)) || el.parent_element().is_some_and(|p| p.is_same_node(Some(&a))));
+        if inside {
+            return;
+        }
+        e.prevent_default();
+        e.stop_immediate_propagation();
+        let _ = el.focus();
+        let init = web_sys::KeyboardEventInit::new();
+        init.set_key("Escape");
+        init.set_bubbles(true);
+        if let Ok(ev) = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init) {
+            let _ = el.dispatch_event(&ev);
+        }
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.add_event_listener_with_callback_and_bool("keydown", listener.as_ref().unchecked_ref(), true);
+    }
+    let listener = StoredValue::new_local(listener);
+    on_cleanup(move || {
+        if let Some(w) = web_sys::window() {
+            listener.try_with_value(|l| {
+                let _ = w.remove_event_listener_with_callback_and_bool("keydown", l.as_ref().unchecked_ref(), true);
+            });
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(el) = modal.get() {
+            let inside = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.active_element())
+                .is_some_and(|a| el.contains(Some(&a)));
+            if !inside {
+                let _ = el.focus();
+            }
+        }
+    });
+    modal
+}
+
 /// The AnimatedModal shell: backdrop, escape / backdrop click to close, title.
 fn animated_modal(open: RwSignal<Option<ModalId>>, id: ModalId, dom_id: &'static str, title: &'static str, class: &'static str, children: impl Fn() -> AnyView + Send + Sync + 'static) -> impl IntoView {
     let close = move || close_modal(open, id);
+    let modal = focus_on_mount();
     view! {
         <Show when=move || open.get() == Some(id)>
             <div id=dom_id class="modalWrapper animatedModalWrapper"
                 on:mousedown=move |e: ev::MouseEvent| if e.target() == e.current_target() { close() }
                 on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); close() }
             >
-                <div class=format!("modal animatedModal {class}") tabindex="-1">
+                <div node_ref=modal class=format!("modal animatedModal {class}") tabindex="-1">
                     {(!title.is_empty()).then(|| view! { <div class="modalTitle">{title}</div> })}
                     {children()}
                 </div>
@@ -279,6 +339,7 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
                 button_text: "save".into(),
                 live: None,
                 note_html: None,
+                check: None,
                 valid: None,
                 on_submit: std::sync::Arc::new(move |v: Vec<String>| {
                     let parse = |s: &String| s.trim().parse::<u32>().ok().filter(|n| *n > 0);
@@ -781,6 +842,7 @@ fn saved_texts(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
             button_text: "delete".into(),
             live: None,
             note_html: None,
+            check: None,
             valid: None,
             on_submit: std::sync::Arc::new(move |_| {
                 controller::saved_text_delete(&name, long);
@@ -798,6 +860,7 @@ fn saved_texts(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
             button_text: "reset".into(),
             live: None,
             note_html: None,
+            check: None,
             valid: None,
             on_submit: std::sync::Arc::new(move |_| {
                 controller::reset_long_text_progress(&name);

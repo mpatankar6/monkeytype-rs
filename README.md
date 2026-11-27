@@ -58,8 +58,9 @@ cargo run --release -p server -- --dist dist --db monkeytype.db --port 8080 --ho
 | `crates/web/src/tags.rs` | Tags and presets: the settings sections, the result screen's tags, their modals and command line lists. |
 | `crates/web/src/leaderboards.rs` | The leaderboards page: all-time, daily and weekly XP. |
 | `crates/web/src/profile.rs` | Public profiles, the profile lookup, the profile card shared with the account page, and profile editing. |
+| `crates/web/src/theme.rs`, `custom_theme.rs` | The theme controller (presets, auto switch, random themes, previews, the footer indicator) and the custom theme editor with saved custom themes. |
 | `crates/web/src/account_settings.rs` | The account settings page (account, authentication, blocked users, ape keys, danger zone) and its modals. |
-| `crates/server` | The backend: auth, `/users`, `/results`, `/configs`, `/presets`, `/ape-keys`, `/leaderboards`, `/configuration`, with upstream's result checks, personal bests, tag PBs, XP and streaks, fresh-token checks and Ape key authentication. |
+| `crates/server` | The backend: auth, `/users`, `/results`, `/configs`, `/presets`, `/ape-keys`, `/users/customThemes`, `/leaderboards`, `/configuration`, with upstream's result checks, personal bests, tag PBs, XP and streaks, fresh-token checks and Ape key authentication. |
 | `crates/engine/src/object_hash.rs`, `xp.rs` | The result signature (the `object-hash` package) and XP and levels, shared by client and server. |
 | `tools/tailwind` | Copies the Tailwind rules the ported pages use from monkeytype.com's stylesheet into `web/static/tailwind.css`. |
 | `crates/web/src/keymap.rs`, `slim_select.rs`, `about.rs` | Keymap, SlimSelect dropdown, about page. |
@@ -93,7 +94,18 @@ Ported:
   progress, the words filter and the custom generator), quote search, practice words, share test
   settings, test duration, word amount, contact, support, mobile test settings, and the generic
   simple modal.
-- **Other pages:** about page, URL routing (`/`, `/settings`, `/about`, `/leaderboards`,
+- **Friends:** friend requests (from the friends page or a profile), accepting, rejecting and
+  blocking, the friends list with each friend's stats, blocked users in the account settings,
+  the request notification on the account button, and friends-only leaderboards (all-time,
+  daily and weekly XP, with friends ranks).
+- **Alerts:** the bell's panel with the inbox (claiming xp and badge rewards, deleting mail),
+  announcements and the notification history. Daily leaderboard placements are rewarded with
+  xp by mail, as upstream does.
+- **Badges and reports:** badges on profiles, leaderboards and the friends list, choosing your
+  badge in the profile editor, user flags (banned, opted out, friend), and reporting users
+  (without upstream's captcha).
+- **Other pages:** about page (with the global typing stats and speed histogram), version
+  history (upstream's GitHub releases), URL routing (`/`, `/settings`, `/about`, `/leaderboards`,
   `/profile/:name`, ...) with page titles, and
   shared test settings links (`?testSettings=`), compatible with monkeytype.com's.
 - **Look and feel:** 187 themes (including the 52 with their own stylesheet), 43 fonts, Font
@@ -110,8 +122,8 @@ Ported:
   your config to your account.
 - **Account page:** profile card with level and typing stats, personal best cards, activity
   calendar, filters (date, advanced filters, current settings, saved filter presets), history chart with averages and
-  the speed trend, histogram, daily activity chart, all-time and last 10 stats, CSV export, and
-  the sortable results table.
+  the speed trend, histogram, daily activity chart, all-time and last 10 stats, CSV export,
+  the sortable results table, the personal bests table and each result's graph.
 - **Tags:** creating, renaming, clearing PBs and deleting tags, activating them (settings,
   command line, the test page notice), tag PBs and crowns on the result screen, and editing a
   result's tags from the result screen or the results table.
@@ -125,6 +137,11 @@ Ported:
 - **Profiles:** public profiles (`/profile/:name`) with bio, keyboard, socials, leaderboard
   positions, personal bests and the activity calendar, the profile lookup, and editing your
   profile.
+- **Themes:** presets and favorites, auto switch between a light and dark theme, random
+  themes (on, favorite, light, dark, auto and custom, picked when you restart from the result
+  screen or with "Next random theme"), command line previews, and the custom theme editor:
+  color pickers, loading a preset's colors, share links (`?customTheme=`), and saving up to 20
+  custom themes to your account.
 - **Account settings:** updating your name, email and password, the streak hour offset, opting
   out of leaderboards, resetting personal bests, revoking all tokens, resetting and deleting the
   account (each behind a password check, like upstream's reauthentication), and Ape keys
@@ -132,13 +149,10 @@ Ported:
 
 Not yet ported:
 
-- Custom themes, friends (so the blocked users list is always empty), the inbox, badges,
-  reporting users, Discord linking, the header XP bar animation,
-  the personal bests table and result graph modals, and the about page's live stats.
-- Daily leaderboard XP rewards (they arrive through the inbox).
+- Discord linking, the header XP bar animation, announcement banners and the captcha on
+  reports.
 - Google and GitHub sign in, email verification, password reset emails and the sign-up captcha.
 - Upstream's anticheat module is closed source; like upstream in development mode, results are
   saved without it.
 - In tape mode, right-to-left languages and removing words that scroll out of view.
 - Pseudolang word generation in the test (the generator itself is ported).
-- Version history and the custom theme editor.

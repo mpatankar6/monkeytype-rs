@@ -7,10 +7,17 @@ pub mod account;
 pub mod api;
 pub mod ape_keys;
 pub mod auth;
+pub mod connections;
+pub mod custom_themes;
 pub mod db;
+pub mod inbox;
 pub mod leaderboards;
 pub mod presets;
+pub mod psas;
+pub mod public;
+pub mod reports;
 pub mod results;
+pub mod rewards;
 pub mod tags;
 pub mod users;
 pub mod validate;
@@ -100,8 +107,12 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/users/setStreakHourOffset", post(account::set_streak_hour_offset))
         .route("/users/revokeAllTokens", post(account::revoke_all_tokens))
         .route("/users/discord/oauth", get(account::discord_oauth))
+        .route("/users/friends", get(connections::get_friends))
+        .route("/users/inbox", get(inbox::get).patch(inbox::update))
+        .route("/users/report", post(reports::report_user))
         .route("/users/checkName/{name}", get(users::check_name))
         .route("/users/personalBests", get(users::personal_bests).delete(account::clear_pbs))
+        .route("/users/customThemes", get(custom_themes::get).post(custom_themes::add).patch(custom_themes::edit).delete(custom_themes::remove))
         .route("/users/tags", get(tags::get).post(tags::add).patch(tags::edit))
         .route("/users/tags/{tag_id}", delete(tags::remove))
         .route("/users/tags/{tag_id}/personalBest", delete(tags::remove_pb))
@@ -112,6 +123,8 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/users/{uid_or_name}/profile", get(users::get_profile))
         .route("/ape-keys", get(ape_keys::get).post(ape_keys::add))
         .route("/ape-keys/{ape_key_id}", patch(ape_keys::edit).delete(ape_keys::remove))
+        .route("/connections", get(connections::get).post(connections::create))
+        .route("/connections/{id}", delete(connections::remove).patch(connections::update))
         .route("/presets", get(presets::get).post(presets::add).patch(presets::edit))
         .route("/presets/{preset_id}", delete(presets::remove))
         .route("/leaderboards", get(leaderboards::get))
@@ -121,6 +134,9 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/leaderboards/xp/weekly", get(leaderboards::get_weekly_xp))
         .route("/leaderboards/xp/weekly/rank", get(leaderboards::get_weekly_xp_rank))
         .route("/configs", get(users::get_config).patch(users::save_config).delete(users::delete_config))
+        .route("/psas", get(psas::get))
+        .route("/public/speedHistogram", get(public::speed_histogram))
+        .route("/public/typingStats", get(public::typing_stats))
         .route("/results", get(results::get).post(results::add))
         .route("/results/last", get(results::get_last))
         .route("/results/tags", patch(tags::update_result_tags))
@@ -141,6 +157,7 @@ pub async fn serve(dist: PathBuf, addr: SocketAddr, db_path: PathBuf) -> std::io
     let db = db::Db::open(&db_path).map_err(std::io::Error::other)?;
     let state = Arc::new(AppState::new(db));
     tokio::spawn(leaderboards::update_job(state.clone()));
+    tokio::spawn(rewards::reward_job(state.clone()));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("serving on http://{addr} (database: {})", db_path.display());
     axum::serve(listener, app(state, &dist)).await

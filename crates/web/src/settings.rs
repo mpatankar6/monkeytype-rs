@@ -429,8 +429,10 @@ pub fn SettingsPage() -> impl IntoView {
                 </button>
             }
         };
+        let presets = move || {
+        let sorted = sorted.clone();
         let sorted_fav = sorted.clone();
-        let grid = view! {
+        view! {
             <div class="themePresets">
                 <Show when=move || ui.config.with(|c| !c.fav_themes.is_empty())>
                     {
@@ -453,6 +455,13 @@ pub fn SettingsPage() -> impl IntoView {
                     }}
                 </div>
             </div>
+        }
+        .into_any()
+        };
+        // AnimeSwitch: the presets or the custom theme editor
+        let custom = Memo::new(move |_| ui.config.with(|c| c.custom_theme));
+        let grid = view! {
+            {move || if custom.get() { crate::custom_theme::customs() } else { presets() }}
         }
         .into_any();
         let tabs = view! {
@@ -667,6 +676,7 @@ pub fn SettingsPage() -> impl IntoView {
                     button_text: "reset".into(),
                     live: None,
                     note_html: None,
+                    check: None,
                     valid: None,
                     on_submit: std::sync::Arc::new(|_| controller::reset_settings()),
                 });

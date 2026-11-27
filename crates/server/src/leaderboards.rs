@@ -145,6 +145,8 @@ pub fn rebuild_all(state: &AppState) {
     for mode2 in ["60", "15"] {
         if let Err(e) = rebuild(&mut conn, "time", mode2, "english", min) {
             eprintln!("leaderboard update failed: {e}");
+        } else if let Err(e) = crate::public::update_histogram(&conn, &lb_key("english", "time", mode2), &format!("english_time_{mode2}")) {
+            eprintln!("speed histogram update failed: {e}");
         }
     }
 }
@@ -239,13 +241,27 @@ impl LbQuery {
         Result::Ok((page, size))
     }
 
-    /// `getFriendsOnlyUid`: friends lists are not ported, so like upstream
-    /// with connections switched off.
-    fn check_friends(&self, signed_in: bool, state: &AppState) -> Result<(), ApiError> {
-        if signed_in && self.friends_only == Some(true) && state.configuration["connections"]["enabled"].as_bool() != Some(true) {
-            return Err(ApiError::new(503, "This feature is currently unavailable."));
+    /// `getFriendsOnlyUid`: the signed-in user's uid when they asked for
+    /// their friends only.
+    fn friends_only_uid<'a>(&self, uid: Option<&'a str>, state: &AppState) -> Result<Option<&'a str>, ApiError> {
+        match uid {
+            Some(uid) if self.friends_only == Some(true) => {
+                if state.configuration["connections"]["enabled"].as_bool() != Some(true) {
+                    return Err(ApiError::new(503, "This feature is currently unavailable."));
+                }
+                Result::Ok(Some(uid))
+            }
+            _ => Result::Ok(None),
         }
-        Result::Ok(())
+    }
+
+    /// `getFriendsUids`: the uids of the user and their accepted
+    /// connections (empty without any) when they asked for friends only.
+    fn friends_uids(&self, uid: Option<&str>, state: &AppState) -> Result<Option<Vec<String>>, ApiError> {
+        match self.friends_only_uid(uid, state)? {
+            Some(uid) => Result::Ok(Some(crate::connections::friends_uids(&state.db.conn(), uid)?)),
+            None => Result::Ok(None),
+        }
     }
 
     fn literal_one(v: Option<i64>, name: &str) -> Result<(), ApiError> {
@@ -256,6 +272,79 @@ impl LbQuery {
     }
 }
 
+/// `aggregateWithAcceptedConnections` over an all-time leaderboard: the
+/// entries of the user and their accepted connections, by rank, each with
+/// its `friendsRank` among them (`$setWindowFields` / `$documentNumber`).
+fn friends_board(conn: &Connection, key: &str, uid: &str) -> rusqlite::Result<Vec<Value>> {
+    let mut entries: Vec<(i64, Value)> = vec![];
+    for member in crate::connections::accepted_members(conn, uid)? {
+        let row: Option<(i64, String)> = conn
+            .query_row("SELECT rank, entry FROM leaderboards WHERE lb = ?1 AND uid = ?2", params![key, member.uid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((rank, entry)) = row {
+            entries.push((rank, crate::db::parse(entry)));
+        }
+    }
+    entries.sort_by_key(|(rank, _)| *rank);
+    Ok(entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, mut e))| {
+            e["friendsRank"] = json!(i + 1);
+            e
+        })
+        .collect())
+}
+
+/// The filtered branch of `get-results.lua` / `get-rank.lua`: the friends
+/// on a sorted-set board, by score (then member, like `ZREVRANGE`), as
+/// `(uid, score, entry)`.
+fn friends_scored(conn: &Connection, table: &str, key_col: &str, score_col: &str, key: &dyn ToSql, uids: &[String]) -> rusqlite::Result<Vec<(String, i64, String)>> {
+    let mut scored = vec![];
+    for uid in uids {
+        let row: Option<(i64, String)> = conn
+            .query_row(&format!("SELECT {score_col}, entry FROM {table} WHERE {key_col} = ?1 AND uid = ?2"), params![key, uid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((score, entry)) = row {
+            scored.push((uid.clone(), score, entry));
+        }
+    }
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    Ok(scored)
+}
+
+/// A page of a friends-only daily or weekly board: each entry's global
+/// `rank` (`ZREVRANK + 1`) and its `friendsRank` among the friends.
+#[allow(clippy::too_many_arguments)]
+fn friends_page(
+    conn: &Connection,
+    table: &str,
+    key_col: &str,
+    score_col: &str,
+    key: &dyn ToSql,
+    scored: &[(String, i64, String)],
+    page: i64,
+    size: i64,
+    total_xp: bool,
+) -> rusqlite::Result<Vec<Value>> {
+    let min_rank = page * size;
+    let mut out = vec![];
+    for (i, (uid, score, entry)) in scored.iter().enumerate().skip(min_rank as usize).take(size as usize) {
+        let mut e = crate::db::parse(entry.clone());
+        e["rank"] = json!(rev_rank(conn, table, key_col, score_col, key, uid)?.unwrap_or(-1) + 1);
+        e["friendsRank"] = json!(i + 1);
+        if total_xp {
+            e["totalXp"] = json!(score);
+        }
+        out.push(e);
+    }
+    Ok(out)
+}
+
 /// `GET /leaderboards`.
 pub async fn get(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q<LbQuery>) -> ApiResult {
     let (language, mode, mode2) = q.mode()?;
@@ -263,9 +352,15 @@ pub async fn get(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q
     if mode != "time" || (mode2 != "15" && mode2 != "60") || language != "english" {
         return Err(ApiError::new(404, "There is no leaderboard for this mode"));
     }
-    q.check_friends(auth.is_some(), &state)?;
+    let friends_only = q.friends_only_uid(auth.as_ref().map(|a| a.uid.as_str()), &state)?;
     let key = lb_key(language, mode, mode2);
     let conn = state.db.conn();
+    if let Some(uid) = friends_only {
+        let friends = friends_board(&conn, &key, uid)?;
+        let count = friends.len();
+        let entries: Vec<Value> = friends.into_iter().skip((page * size) as usize).take(size as usize).collect();
+        return Result::Ok(ApiOk("Leaderboard retrieved", json!({ "count": count, "entries": entries, "pageSize": size })));
+    }
     let mut stmt = conn.prepare("SELECT entry FROM leaderboards WHERE lb = ?1 ORDER BY rank LIMIT ?2 OFFSET ?3")?;
     let entries: Vec<Value> =
         stmt.query_map(params![key, size, page * size], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).map(crate::db::parse).collect();
@@ -276,7 +371,11 @@ pub async fn get(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q
 /// `GET /leaderboards/rank`.
 pub async fn get_rank(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth, Q(q): Q<LbQuery>) -> ApiResult {
     let (language, mode, mode2) = q.mode()?;
-    q.check_friends(true, &state)?;
+    if q.friends_only_uid(Some(&auth.uid), &state)?.is_some() {
+        let friends = friends_board(&state.db.conn(), &lb_key(language, mode, mode2), &auth.uid)?;
+        let entry = friends.into_iter().find(|e| e["uid"] == auth.uid.as_str());
+        return Result::Ok(ApiOk("Rank retrieved", entry.unwrap_or(Value::Null)));
+    }
     let entry: Option<String> = state
         .db
         .conn()
@@ -298,7 +397,7 @@ fn daily_config(state: &AppState) -> Result<&Value, ApiError> {
     Result::Ok(cfg)
 }
 
-fn valid_daily_mode(cfg: &Value, rules: &str, language: &str, mode: &str, mode2: &str) -> bool {
+pub(crate) fn valid_daily_mode(cfg: &Value, rules: &str, language: &str, mode: &str, mode2: &str) -> bool {
     cfg[rules].as_array().into_iter().flatten().any(|r| {
         let p = |k: &str| r[k].as_str().unwrap_or_default();
         matches_pattern(language, p("language")) && matches_pattern(mode, p("mode")) && matches_pattern(mode2, p("mode2"))
@@ -391,6 +490,11 @@ pub fn daily_add(
     Ok(Some(-1))
 }
 
+/// `parseInt(minScore.toString().slice(1, 6)) / 100`.
+fn min_wpm(score: i64) -> f64 {
+    score.to_string().get(1..6).and_then(|d| d.parse::<f64>().ok()).map_or(0.0, |w| w / 100.0)
+}
+
 fn daily_board_key(state: &AppState, q: &LbQuery) -> Result<String, ApiError> {
     let cfg = daily_config(state)?;
     let (language, mode, mode2) = q.mode()?;
@@ -407,9 +511,21 @@ fn daily_board_key(state: &AppState, q: &LbQuery) -> Result<String, ApiError> {
 pub async fn get_daily(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q<LbQuery>) -> ApiResult {
     let key = daily_board_key(&state, &q)?;
     let (page, size) = q.pagination()?;
-    q.check_friends(auth.is_some(), &state)?;
+    let friends = q.friends_uids(auth.as_ref().map(|a| a.uid.as_str()), &state)?;
     let conn = state.db.conn();
     purge_expired(&conn, now_ms())?;
+    if let Some(uids) = friends {
+        if uids.is_empty() {
+            return Result::Ok(ApiOk("Daily leaderboard retrieved", json!({ "entries": [], "count": 0, "minWpm": 0, "pageSize": size })));
+        }
+        let scored = friends_scored(&conn, "daily_leaderboards", "key", "score", &key, &uids)?;
+        let entries = friends_page(&conn, "daily_leaderboards", "key", "score", &key, &scored, page, size, false)?;
+        let min_wpm = scored.last().map_or(0.0, |(_, s, _)| min_wpm(*s));
+        return Result::Ok(ApiOk(
+            "Daily leaderboard retrieved",
+            json!({ "entries": entries, "count": scored.len(), "minWpm": json_number(min_wpm), "pageSize": size }),
+        ));
+    }
     let mut stmt =
         conn.prepare("SELECT entry FROM daily_leaderboards WHERE key = ?1 ORDER BY score DESC, uid DESC LIMIT ?2 OFFSET ?3")?;
     let entries: Vec<Value> = stmt
@@ -426,8 +542,7 @@ pub async fn get_daily(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q
     let min_score: Option<i64> = conn
         .query_row("SELECT score FROM daily_leaderboards WHERE key = ?1 ORDER BY score ASC, uid ASC LIMIT 1", params![key], |r| r.get(0))
         .optional()?;
-    // `parseInt(minScore.toString().slice(1, 6)) / 100`
-    let min_wpm = min_score.and_then(|s| s.to_string().get(1..6).and_then(|d| d.parse::<f64>().ok())).map_or(0.0, |w| w / 100.0);
+    let min_wpm = min_score.map_or(0.0, min_wpm);
     Result::Ok(ApiOk(
         "Daily leaderboard retrieved",
         json!({ "entries": entries, "count": count, "minWpm": json_number(min_wpm), "pageSize": size }),
@@ -437,14 +552,23 @@ pub async fn get_daily(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q
 /// `GET /leaderboards/daily/rank`.
 pub async fn get_daily_rank(State(state): State<Arc<AppState>>, auth: Auth, Q(q): Q<LbQuery>) -> ApiResult {
     let key = daily_board_key(&state, &q)?;
-    q.check_friends(true, &state)?;
+    let friends = q.friends_uids(Some(&auth.uid), &state)?;
     let conn = state.db.conn();
+    if friends.as_ref().is_some_and(Vec::is_empty) {
+        return Result::Ok(ApiOk("Daily leaderboard rank retrieved", Value::Null));
+    }
     let entry = match rev_rank(&conn, "daily_leaderboards", "key", "score", &key, &auth.uid)? {
         Some(rank) => {
             let e: String =
                 conn.query_row("SELECT entry FROM daily_leaderboards WHERE key = ?1 AND uid = ?2", params![key, auth.uid], |r| r.get(0))?;
             let mut e = crate::db::parse(e);
             e["rank"] = json!(rank + 1);
+            if let Some(uids) = &friends {
+                let scored = friends_scored(&conn, "daily_leaderboards", "key", "score", &key, uids)?;
+                if let Some(i) = scored.iter().position(|(u, _, _)| *u == auth.uid) {
+                    e["friendsRank"] = json!(i + 1);
+                }
+            }
             e
         }
         None => Value::Null,
@@ -504,9 +628,17 @@ fn weekly_board(state: &AppState, q: &LbQuery) -> Result<i64, ApiError> {
 pub async fn get_weekly_xp(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q<LbQuery>) -> ApiResult {
     let week = weekly_board(&state, &q)?;
     let (page, size) = q.pagination()?;
-    q.check_friends(auth.is_some(), &state)?;
+    let friends = q.friends_uids(auth.as_ref().map(|a| a.uid.as_str()), &state)?;
     let conn = state.db.conn();
     purge_expired(&conn, now_ms())?;
+    if let Some(uids) = friends {
+        if uids.is_empty() {
+            return Result::Ok(ApiOk("Weekly xp leaderboard retrieved", json!({ "entries": [], "count": 0, "pageSize": size })));
+        }
+        let scored = friends_scored(&conn, "weekly_xp_leaderboards", "week", "xp", &week, &uids)?;
+        let entries = friends_page(&conn, "weekly_xp_leaderboards", "week", "xp", &week, &scored, page, size, true)?;
+        return Result::Ok(ApiOk("Weekly xp leaderboard retrieved", json!({ "entries": entries, "count": scored.len(), "pageSize": size })));
+    }
     let mut stmt =
         conn.prepare("SELECT entry, xp FROM weekly_xp_leaderboards WHERE week = ?1 ORDER BY xp DESC, uid DESC LIMIT ?2 OFFSET ?3")?;
     let entries: Vec<Value> = stmt
@@ -527,8 +659,11 @@ pub async fn get_weekly_xp(State(state): State<Arc<AppState>>, auth: Option<Auth
 /// `GET /leaderboards/xp/weekly/rank`.
 pub async fn get_weekly_xp_rank(State(state): State<Arc<AppState>>, auth: Auth, Q(q): Q<LbQuery>) -> ApiResult {
     let week = weekly_board(&state, &q)?;
-    q.check_friends(true, &state)?;
+    let friends = q.friends_uids(Some(&auth.uid), &state)?;
     let conn = state.db.conn();
+    if friends.as_ref().is_some_and(Vec::is_empty) {
+        return Result::Ok(ApiOk("Weekly xp leaderboard rank retrieved", Value::Null));
+    }
     let entry = match rev_rank(&conn, "weekly_xp_leaderboards", "week", "xp", &week, &auth.uid)? {
         Some(rank) => {
             let (e, xp): (String, i64) = conn.query_row(
@@ -538,6 +673,12 @@ pub async fn get_weekly_xp_rank(State(state): State<Arc<AppState>>, auth: Auth, 
             )?;
             let mut e = crate::db::parse(e);
             e["rank"] = json!(rank + 1);
+            if let Some(uids) = &friends {
+                let scored = friends_scored(&conn, "weekly_xp_leaderboards", "week", "xp", &week, uids)?;
+                if let Some(i) = scored.iter().position(|(u, _, _)| *u == auth.uid) {
+                    e["friendsRank"] = json!(i + 1);
+                }
+            }
             e["totalXp"] = json!(xp);
             e
         }

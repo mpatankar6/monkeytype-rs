@@ -22,6 +22,7 @@ pub enum Page {
     ProfileSearch,
     /// `/account-settings?tab=`.
     AccountSettings,
+    Friends,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +202,9 @@ pub struct Ui {
     /// `(id, message, level)`: level 0 notice, 1 success, 2 error.
     pub notifications: RwSignal<Vec<(u32, String, u8)>>,
     pub next_notification: RwSignal<u32>,
+    /// `getNotificationHistory()`: (title, message, level), oldest first,
+    /// the last 25.
+    pub notification_history: RwSignal<Vec<(String, String, u8)>>,
     /// `FileStorage` "LocalFontFamilyFile" (a data URL)
     pub local_font: RwSignal<Option<String>>,
     /// the current language's `preferredFont`
@@ -245,6 +249,7 @@ impl Ui {
             config: RwSignal::new(Config::default()),
             notifications: RwSignal::new(Vec::new()),
             next_notification: RwSignal::new(0),
+            notification_history: RwSignal::new(Vec::new()),
             local_font: RwSignal::new(crate::controller::file_load(crate::controller::LOCAL_FONT_KEY)),
             local_background: RwSignal::new(crate::controller::file_load(crate::controller::LOCAL_BACKGROUND_KEY)),
             custom_background_loaded: RwSignal::new(false),
@@ -277,6 +282,18 @@ impl Ui {
     }
 
     fn push_notification(&self, message: String, level: u8) {
+        let title = match level {
+            1 => "Success",
+            2 => "Error",
+            _ => "Notice",
+        };
+        self.notification_history.update(|h| {
+            h.push((title.to_string(), message.clone(), level));
+            if h.len() > 25 {
+                let extra = h.len() - 25;
+                h.drain(..extra);
+            }
+        });
         let id = self.next_notification.get_untracked();
         self.next_notification.set(id + 1);
         self.notifications.update(|n| n.insert(0, (id, message, level)));

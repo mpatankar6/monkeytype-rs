@@ -86,7 +86,49 @@ impl Db {
                  doc TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS ape_keys_uid ON ape_keys (uid);
-             CREATE INDEX IF NOT EXISTS weekly_xp_leaderboards_xp ON weekly_xp_leaderboards (week, xp DESC, uid DESC);",
+             CREATE TABLE IF NOT EXISTS public (
+                 id TEXT PRIMARY KEY,
+                 doc TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS weekly_xp_leaderboards_xp ON weekly_xp_leaderboards (week, xp DESC, uid DESC);
+             -- friends; `key` is both uids, sorted, so there is one per pair.
+             -- No foreign keys: deleting either user removes it explicitly.
+             CREATE TABLE IF NOT EXISTS connections (
+                 id TEXT PRIMARY KEY,
+                 key TEXT NOT NULL UNIQUE,
+                 initiator_uid TEXT NOT NULL,
+                 initiator_name TEXT NOT NULL,
+                 receiver_uid TEXT NOT NULL,
+                 receiver_name TEXT NOT NULL,
+                 last_modified INTEGER NOT NULL,
+                 status TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS connections_initiator ON connections (initiator_uid, status);
+             CREATE INDEX IF NOT EXISTS connections_receiver ON connections (receiver_uid, status);
+             -- public service announcements (upstream's `psa` collection)
+             CREATE TABLE IF NOT EXISTS psas (
+                 id TEXT PRIMARY KEY,
+                 message TEXT NOT NULL,
+                 date INTEGER,
+                 level INTEGER,
+                 sticky INTEGER
+             );
+             -- user (and, upstream, quote) reports
+             CREATE TABLE IF NOT EXISTS reports (
+                 id TEXT PRIMARY KEY,
+                 type TEXT NOT NULL,
+                 timestamp INTEGER NOT NULL,
+                 uid TEXT NOT NULL,
+                 content_id TEXT NOT NULL,
+                 reason TEXT NOT NULL,
+                 comment TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS reports_content_id ON reports (content_id);
+             -- leaderboard reward jobs that have run (upstream's job ids)
+             CREATE TABLE IF NOT EXISTS leaderboard_rewards (
+                 job TEXT PRIMARY KEY,
+                 handled_at INTEGER NOT NULL
+             );",
         )?;
         Ok(Self(Mutex::new(conn)))
     }

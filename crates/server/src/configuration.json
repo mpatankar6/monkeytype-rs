@@ -18,7 +18,7 @@
   },
   "quotes": {
     "reporting": {
-      "enabled": false,
+      "enabled": true,
       "maxReports": 100,
       "contentReportLimit": 3
     },
@@ -65,7 +65,7 @@
       }
     },
     "inbox": {
-      "enabled": false,
+      "enabled": true,
       "maxMail": 25
     },
     "premium": {
@@ -140,7 +140,7 @@
     }
   },
   "connections": {
-    "enabled": false,
+    "enabled": true,
     "maxPerUser": 100
   }
 }

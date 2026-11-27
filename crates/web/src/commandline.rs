@@ -75,6 +75,10 @@ pub enum Action {
     CreateTag,
     ApplyPreset(String),
     CreatePreset,
+    /// A saved custom theme (`setCustomThemeId...`).
+    SetCustomTheme(crate::theme::Colors),
+    /// "Next random theme".
+    RandomizeTheme,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -364,6 +368,41 @@ pub fn build(config: &Config) -> (Vec<Command>, Vec<Subgroup>) {
             parent: None,
             fa: key_fa.clone(),
         });
+        // lists/custom-themes-list.ts, after "customTheme"
+        if key == "customTheme" && crate::account::is_authenticated() {
+            let list = crate::theme::custom_themes()
+                .into_iter()
+                .map(|t| Command {
+                    id: format!("setCustomThemeId{}", t.id),
+                    display: t.name.replace('_', " "),
+                    alias: None,
+                    action: Action::SetCustomTheme(t.colors),
+                    parent: Some("Custom themes".into()),
+                    fa: Some("fa-palette".into()),
+                })
+                .collect();
+            let index = groups.len();
+            groups.push(Subgroup { title: "Custom themes list...".into(), config_key: None, list });
+            root.push(Command {
+                id: "setCustomThemeId".into(),
+                display: "Custom themes...".into(),
+                alias: None,
+                action: Action::Open(index),
+                parent: None,
+                fa: Some("fa-palette".into()),
+            });
+        }
+        // after the theme commands
+        if key == "randomTheme" && config.random_theme != RandomTheme::Off {
+            root.push(Command {
+                id: "randomizeTheme".into(),
+                display: "Next random theme".into(),
+                alias: None,
+                action: Action::RandomizeTheme,
+                parent: None,
+                fa: Some("fa-random".into()),
+            });
+        }
     }
     (root, groups)
 }
@@ -378,6 +417,9 @@ pub fn is_active(command: &Command, config: &Config) -> bool {
             Some(n) => config.funbox.contains(n),
             None => config.funbox.is_empty(),
         };
+    }
+    if let Action::SetCustomTheme(colors) = &command.action {
+        return config.custom_theme && config.custom_theme_colors == *colors;
     }
     let Action::Set { key, value } = &command.action else { return false };
     let current = serde_json::to_value(config).unwrap_or(Value::Null);

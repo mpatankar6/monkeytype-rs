@@ -37,6 +37,9 @@ impl SimpleInput {
 pub type LiveText = Arc<dyn Fn(&str) -> String + Send + Sync>;
 /// A check over every input's value.
 pub type Validator = Arc<dyn Fn(&[String]) -> bool + Send + Sync>;
+/// The first input's own validation (`validation.isValid`): an error message,
+/// or None when the value is valid.
+pub type AsyncCheck = Arc<dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct SimpleModalConfig {
@@ -51,6 +54,9 @@ pub struct SimpleModalConfig {
     /// The form's schema check: the submit button is disabled until it
     /// passes (`SubmitButton`).
     pub valid: Option<Validator>,
+    /// The first input's validation and its debounce in ms: the input gets
+    /// `InputField`'s indicator, and submitting waits for a valid value.
+    pub check: Option<(AsyncCheck, u32)>,
     /// Called with the inputs' values, in order.
     pub on_submit: Arc<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -88,10 +94,41 @@ pub fn SimpleModal() -> impl IntoView {
     let input_ref: NodeRef<html::Input> = NodeRef::new();
     let modal_ref: NodeRef<html::Div> = NodeRef::new();
     let close = move || state.0.set(None);
+    // the checked first input (`InputField` with an async validator)
+    let field = crate::account::Field::new(true);
+    let check_generation = StoredValue::new(0u32);
+    let run_check = move || {
+        let Some((check, delay)) = state.0.with_untracked(|c| c.as_ref().and_then(|c| c.check.clone())) else { return };
+        check_generation.update_value(|g| *g += 1);
+        let mine = check_generation.get_value();
+        field.validating.set(true);
+        let _ = set_timeout(
+            move || {
+                if check_generation.get_value() != mine {
+                    return;
+                }
+                let value = field.value.get_untracked();
+                leptos::task::spawn_local(async move {
+                    let result = check(value).await;
+                    if check_generation.get_value() == mine {
+                        field.errors.set(result.into_iter().collect());
+                        field.validating.set(false);
+                    }
+                });
+            },
+            std::time::Duration::from_millis(delay as u64),
+        );
+    };
+    let check_blocks = move || state.0.with(|c| c.as_ref().is_some_and(|c| c.check.is_some())) && (field.validating.get() || !field.errors.with(Vec::is_empty) || !field.touched.get());
     // beforeShow: reset the form; focusFirstInput
     Effect::new(move |_| {
         if let Some(cfg) = state.0.get() {
             values.set(cfg.inputs.iter().map(|i| i.init.clone()).collect());
+            check_generation.update_value(|g| *g += 1);
+            field.value.set(cfg.inputs.first().map(|i| i.init.clone()).unwrap_or_default());
+            field.touched.set(false);
+            field.errors.set(Vec::new());
+            field.validating.set(false);
             let _ = set_timeout(
                 move || {
                     if let Some(i) = input_ref.get_untracked() {
@@ -108,6 +145,9 @@ pub fn SimpleModal() -> impl IntoView {
     let submit = move || {
         if let Some(cfg) = state.0.get_untracked() {
             if cfg.valid.as_ref().is_some_and(|f| !values.with_untracked(|v| v.len() == cfg.inputs.len() && f(v))) {
+                return;
+            }
+            if untrack(check_blocks) {
                 return;
             }
             close();
@@ -140,6 +180,12 @@ pub fn SimpleModal() -> impl IntoView {
                                                 Effect::new(move |_| set(checked.get().to_string()));
                                                 return crate::tags::checkbox(checked, i.label.clone().unwrap_or_default()).into_any();
                                             }
+                                            if n == 0 && cfg.check.is_some() {
+                                                return crate::account::input_field(field, i.placeholder.clone(), "off", false, Signal::derive(|| false), move || {
+                                                    set(field.value.get_untracked());
+                                                    run_check();
+                                                }).into_any();
+                                            }
                                             let kind = match i.kind { InputKind::Number => "number", InputKind::Password => "password", _ => "text" };
                                             let field = view! {
                                                 <input class="input" type=kind
@@ -161,7 +207,7 @@ pub fn SimpleModal() -> impl IntoView {
                                     let valid = cfg.valid.clone();
                                     let count = cfg.inputs.len();
                                     // the values are reset to this modal's inputs after it renders
-                                    let disabled = move || valid.as_ref().is_some_and(|f| !values.with(|v| v.len() == count && f(v)));
+                                    let disabled = move || valid.as_ref().is_some_and(|f| !values.with(|v| v.len() == count && f(v))) || check_blocks();
                                     view! { <button type="submit" class="button fullWidth" disabled=disabled>{cfg.button_text.clone()}</button> }
                                 }
                             </form>

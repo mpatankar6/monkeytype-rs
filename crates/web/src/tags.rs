@@ -245,6 +245,7 @@ pub fn show_add_tag_modal() {
         button_text: "add".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: Arc::new(|v: Vec<String>| {
             let name = normalize_name(&v[0]);
@@ -270,6 +271,7 @@ fn show_rename_tag_modal(tag: Tag) {
         button_text: "save".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: Arc::new(move |v: Vec<String>| {
             let name = normalize_name(&v[0]);
@@ -303,6 +305,7 @@ fn show_clear_tag_pbs_modal(tag: Tag) {
         button_text: "clear".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: Arc::new(move |_| {
             let id = tag.id.clone();
@@ -331,6 +334,7 @@ fn show_delete_tag_modal(tag: Tag) {
         button_text: "delete".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: Arc::new(move |_| {
             let id = tag.id.clone();
@@ -681,6 +685,7 @@ fn show_delete_preset_modal(id: String, name: String) {
         button_text: "delete".into(),
         live: None,
         note_html: None,
+        check: None,
         valid: None,
         on_submit: Arc::new(move |_| {
             let id = id.clone();

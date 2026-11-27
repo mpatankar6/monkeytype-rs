@@ -296,7 +296,7 @@ pub fn sign_out() {
         clear_token();
         signed_out(account);
         // the account pages need a user: their route guard sends you to /login
-        if matches!(crate::controller::current_page(), Page::Account | Page::AccountSettings) {
+        if matches!(crate::controller::current_page(), Page::Account | Page::AccountSettings | Page::Friends) {
             crate::controller::show_page(Page::Login);
         }
     });
@@ -546,6 +546,8 @@ pub fn NavAccount() -> impl IntoView {
             menu_open.set(false);
         }
     });
+    // showFriendsNotificationBubble
+    let pending_requests = move || !crate::connections::pending().is_empty();
     let menu_button = move |text: &'static str, icon: &'static str, f: fn()| {
         view! {
             <button type="button" class="accountMenuButton" on:click=move |_| { menu_open.set(false); f() }>
@@ -575,6 +577,9 @@ pub fn NavAccount() -> impl IntoView {
                     }>
                     <div class="user">
                         <div class="avatar" data-ui-element="navAvatar">
+                            <Show when=pending_requests>
+                                <div class="notificationBubble atCorner" data-ui-element="notificationBubble"></div>
+                            </Show>
                             <Show when=move || account.spinner.get() fallback=user_icon>
                                 <i class="fas fa-circle-notch fa-spin"></i>
                             </Show>
@@ -587,6 +592,14 @@ pub fn NavAccount() -> impl IntoView {
                     <div class="spacer"></div>
                     <div class="menu" data-ui-element="accountMenu">
                         {menu_button("User stats", "fa-chart-line", || crate::controller::show_page(Page::Account))}
+                        <Show when=crate::connections::enabled>
+                            <button type="button" class="accountMenuButton relative" on:click=move |_| { menu_open.set(false); crate::controller::show_page(Page::Friends) }>
+                                <i class="fas fa-fw fa-user-friends"></i>"Friends"
+                                <Show when=pending_requests>
+                                    <div class="notificationBubble center" data-ui-element="notificationBubble"></div>
+                                </Show>
+                            </button>
+                        </Show>
                         {menu_button("Public profile", "fa-globe-americas", || {
                             let name = get().and_then(|a| a.user.with_untracked(|u| u.as_ref().and_then(|u| u["name"].as_str().map(String::from))));
                             if let Some(name) = name { crate::profile::show(&name) }
@@ -663,12 +676,13 @@ pub(crate) fn field_indicator(f: Field) -> impl IntoView {
 /// `InputField.tsx`.
 pub(crate) fn input_field(
     f: Field,
-    placeholder: &'static str,
+    placeholder: impl Into<String>,
     autocomplete: &'static str,
     password: bool,
     disabled: Signal<bool>,
     on_change: impl Fn() + 'static,
 ) -> impl IntoView {
+    let placeholder: String = placeholder.into();
     let show_password = RwSignal::new(false);
     let shake = RwSignal::new(false);
     let shake_if_invalid = move || {

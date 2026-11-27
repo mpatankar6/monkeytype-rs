@@ -3,8 +3,6 @@
 
 use engine::config::{Config, Mode};
 use leptos::{ev, prelude::*};
-use serde::Deserialize;
-use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 
 use crate::{
@@ -12,79 +10,9 @@ use crate::{
     view_model::*,
 };
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ThemeColors {
-    bg: String,
-    caret: String,
-    main: String,
-    sub: String,
-    sub_alt: String,
-    text: String,
-    error: String,
-    error_extra: String,
-    colorful_error: String,
-    colorful_error_extra: String,
-    #[serde(default)]
-    has_css: bool,
-}
-
-/// Set the theme's CSS variables on `<html>` (`theme-controller.ts`).
-pub(crate) fn apply_theme(name: &str) {
-    thread_local! {
-        static THEMES: HashMap<String, ThemeColors> =
-            serde_json::from_str(include_str!("../../../web/static/themes.json")).unwrap_or_default();
-    }
-    THEMES.with(|themes| {
-        let Some(t) = themes.get(name).or_else(|| themes.get("serika_dark")) else { return };
-        let Some(root) = document().document_element() else { return };
-        let Ok(root) = root.dyn_into::<web_sys::HtmlElement>() else { return };
-        let style = root.style();
-        for (k, v) in [
-            ("--bg-color", &t.bg),
-            ("--caret-color", &t.caret),
-            ("--main-color", &t.main),
-            ("--sub-color", &t.sub),
-            ("--sub-alt-color", &t.sub_alt),
-            ("--text-color", &t.text),
-            ("--error-color", &t.error),
-            ("--error-extra-color", &t.error_extra),
-            ("--colorful-error-color", &t.colorful_error),
-            ("--colorful-error-extra-color", &t.colorful_error_extra),
-        ] {
-            let _ = style.set_property(k, v);
-        }
-        // Theme.tsx: `<link id="currentTheme">` for themes with extra CSS
-        let doc = document();
-        let existing = doc.get_element_by_id("currentTheme");
-        if t.has_css {
-            let link = existing.unwrap_or_else(|| {
-                let l = doc.create_element("link").expect("link");
-                let _ = l.set_attribute("rel", "stylesheet");
-                l.set_id("currentTheme");
-                if let Some(head) = doc.head() {
-                    let _ = head.append_child(&l);
-                }
-                l
-            });
-            let href = format!("./themes/{name}.css");
-            if link.get_attribute("href").as_deref() != Some(href.as_str()) {
-                let _ = link.set_attribute("href", &href);
-                let _ = link.set_attribute("data-name", name);
-            }
-        } else if let Some(l) = existing {
-            l.remove();
-        }
-    });
-}
-
 /// A theme's bg, main, sub and text colors, for its bubbles.
 fn theme_bubble_colors(name: &str) -> Option<(String, String, String, String)> {
-    thread_local! {
-        static THEMES: HashMap<String, ThemeColors> =
-            serde_json::from_str(include_str!("../../../web/static/themes.json")).unwrap_or_default();
-    }
-    THEMES.with(|t| t.get(name).map(|c| (c.bg.clone(), c.main.clone(), c.sub.clone(), c.text.clone())))
+    crate::theme::preset_colors(name).map(|c| (c[0].clone(), c[1].clone(), c[3].clone(), c[5].clone()))
 }
 
 fn document() -> web_sys::Document {
@@ -101,8 +29,10 @@ pub fn App() -> impl IntoView {
     crate::tags::init();
     crate::profile::init();
     crate::account_settings::init();
+    crate::version_history::init();
+    crate::alerts::init();
 
-    Effect::new(move |_| apply_theme(&ui.config.with(|c| c.theme.clone())));
+    crate::theme::init(ui);
     // Funbox.tsx: body classes and funbox stylesheets
     Effect::new(move |_| {
         let funbox = ui.config.with(|c| c.funbox.clone());
@@ -256,6 +186,7 @@ pub fn App() -> impl IntoView {
                     Page::Profile => view! { <crate::profile::ProfilePage/> }.into_any(),
                     Page::ProfileSearch => view! { <crate::profile::ProfileSearchPage/> }.into_any(),
                     Page::AccountSettings => view! { <crate::account_settings::AccountSettingsPage/> }.into_any(),
+                    Page::Friends => view! { <crate::friends::FriendsPage/> }.into_any(),
                 }}
             </main>
             <Footer/>
@@ -267,7 +198,10 @@ pub fn App() -> impl IntoView {
             <crate::modals::Modals/>
             <crate::tags::TagModals/>
             <crate::account_settings::AccountSettingsModals/>
+            <crate::version_history::VersionHistoryModal/>
+            <crate::alerts::AlertsModal/>
             <crate::profile::EditProfileModal/>
+            <crate::profile::UserReportModal/>
             <ScrollToTop/>
             // Overlays.tsx: the touch-device command line button
             <button type="button" id="commandLineMobileButton" tabindex="-1" on:click=move |_| cl.show()>
@@ -333,7 +267,12 @@ fn Header() -> impl IntoView {
                 <button class="textButton navButton" aria-label="about" data-nav-item="about" on:click=move |_| controller::show_page(Page::About)><i class="fas fa-fw fa-info"></i></button>
                 <button class="textButton navButton" aria-label="settings" data-nav-item="settings" on:click=move |_| controller::show_settings()><i class="fas fa-fw fa-cog"></i></button>
                 <div class="grow"></div>
-                <button class="textButton navButton" aria-label="notifications" data-nav-item="alerts"><i class="fas fa-fw fa-bell"></i></button>
+                <button class="textButton navButton relative" aria-label="notifications" data-nav-item="alerts" on:click=move |_| crate::alerts::show()>
+                    <Show when=crate::alerts::has_unread>
+                        <div class="notificationBubble fromCorner" data-ui-element="notificationBubble"></div>
+                    </Show>
+                    <i class="fas fa-fw fa-bell"></i>
+                </button>
                 <crate::account::NavAccount/>
             </nav>
         </header>
@@ -983,10 +922,69 @@ fn ResultPage() -> impl IntoView {
     }
 }
 
+/// Chart.js's `niceNum`.
+pub(crate) fn nice_num(range: f64) -> f64 {
+    let rounded = range.round();
+    let range = if (range - rounded).abs() < 1e-14 { rounded } else { range };
+    let nice_range = 10f64.powf(range.log10().floor());
+    let fraction = range / nice_range;
+    let nice = if fraction <= 1.0 { 1.0 } else if fraction <= 2.0 { 2.0 } else if fraction <= 5.0 { 5.0 } else { 10.0 };
+    nice * nice_range
+}
+
+/// Chart.js's linear scale ticks (`getTickLimit` and `generateTicks`,
+/// bounds "ticks") for data from `lo` to `hi` on an axis `px` tall, with
+/// 12px tick labels.
+pub(crate) fn chartjs_ticks(lo: f64, hi: f64, px: f64, precision: Option<i32>) -> Vec<f64> {
+    chartjs_ticks_step(lo, hi, px, None, precision)
+}
+
+/// `chartjs_ticks` with a `stepSize`.
+pub(crate) fn chartjs_ticks_step(lo: f64, hi: f64, px: f64, step: Option<f64>, precision: Option<i32>) -> Vec<f64> {
+    let (lo, hi) = if hi > lo { (lo, hi) } else { (lo, lo + 1.0) };
+    let (max_ticks, unit) = match step {
+        Some(s) => (((hi / s).ceil() - (lo / s).floor() + 1.0).clamp(2.0, 1000.0), s),
+        None => ((px / 14.4).ceil().clamp(2.0, 11.0), 1.0),
+    };
+    let max_spaces = max_ticks - 1.0;
+    let mut spacing = nice_num((hi - lo) / max_spaces / unit) * unit;
+    let spaces = (hi / spacing).ceil() - (lo / spacing).floor();
+    if spaces > max_spaces {
+        spacing = nice_num(spaces * spacing / max_spaces / unit) * unit;
+    }
+    if let Some(p) = precision {
+        let factor = 10f64.powi(p);
+        spacing = (spacing * factor).ceil() / factor;
+    }
+    let nice_min = (lo / spacing).floor() * spacing;
+    let nice_max = (hi / spacing).ceil() * spacing;
+    let n = ((nice_max - nice_min) / spacing).round() as usize;
+    (0..=n).map(|i| ((nice_min + i as f64 * spacing) * 1e10).round() / 1e10).collect()
+}
+
+/// Chart.js's tick auto skip with `autoSkipPadding: 20` on a vertical axis
+/// `px` tall (12px labels).
+pub(crate) fn chartjs_skip<T>(ticks: Vec<T>, px: f64) -> Vec<T> {
+    chartjs_skip_every(ticks, px / 32.0 + 1.0)
+}
+
+/// Auto skip down to `max_scale` ticks (`determineMaxTicks`): every n-th tick
+/// from the first.
+pub(crate) fn chartjs_skip_every<T>(ticks: Vec<T>, max_scale: f64) -> Vec<T> {
+    let limit = max_scale.floor().max(1.0) as usize;
+    if ticks.len() <= limit {
+        return ticks;
+    }
+    let step = (ticks.len() as f64 / limit as f64).ceil() as usize;
+    ticks.into_iter().step_by(step).collect()
+}
+
 /// The result chart: wpm and raw (burst) lines, errors as crosses
-/// (`ResultChart.tsx`, drawn as SVG instead of Chart.js).
+/// (`ResultChart.tsx`, drawn as SVG instead of Chart.js). `mini` is the
+/// account page's result graph (`MiniResultChart.tsx`): no legend, its own
+/// y axis title.
 #[component]
-fn ResultChart(chart: ChartVm) -> impl IntoView {
+pub(crate) fn ResultChart(chart: ChartVm, #[prop(optional)] mini: bool, #[prop(optional, into)] y_title: Option<String>) -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
     // resultChartDataVisibility (raw, burst, errors)
     let show_raw = RwSignal::new(true);
@@ -999,13 +997,22 @@ fn ResultChart(chart: ChartVm) -> impl IntoView {
     let max_err = chart.err.iter().cloned().max().unwrap_or(0).max(1) as f64;
     // in percent of the plot area
     let x = move |i: usize| if n <= 1 { 0.0 } else { 100.0 * i as f64 / (n - 1) as f64 };
+    // the mini chart leaves its scales to Chart.js (no min / max), about
+    // 208px tall
+    let mini_ticks = move |lo: f64, hi: f64, precision: Option<i32>| chartjs_ticks(lo, hi, 208.0, precision);
     let bounds = move || {
+        if mini {
+            let lo = if at_zero.get() || !min_speed.is_finite() { 0.0 } else { min_speed };
+            let t = mini_ticks(lo, max_speed, None);
+            return (t.first().copied().unwrap_or(0.0), t.last().copied().unwrap_or(10.0));
+        }
         let top = (max_speed / 10.0).ceil() * 10.0;
         let bottom = if at_zero.get() || !min_speed.is_finite() { 0.0 } else { ((min_speed / 10.0).floor() * 10.0).max(0.0) };
         (bottom, if top > bottom { top } else { bottom + 10.0 })
     };
     let y = move |v: f64, (b, t): (f64, f64)| 100.0 * (1.0 - (v - b) / (t - b));
-    let ye = move |v: f64| 100.0 * (1.0 - v / max_err);
+    let err_top = if mini { chartjs_ticks(0.0, max_err, 208.0, Some(0)).last().copied().unwrap_or(max_err) } else { max_err };
+    let ye = move |v: f64| 100.0 * (1.0 - v / err_top);
     let wpm = chart.wpm.clone();
     let burst = chart.burst.clone();
     let path = move |data: &[f64], bt: (f64, f64)| {
@@ -1013,11 +1020,18 @@ fn ResultChart(chart: ChartVm) -> impl IntoView {
     };
     let ticks = move || {
         let (b, t) = bounds();
+        if mini {
+            return chartjs_skip(mini_ticks(b, t, None), 208.0);
+        }
         (0..=4).map(|i| b + (t - b) * i as f64 / 4.0).collect::<Vec<f64>>()
     };
     // integer error ticks
     let err_step = (max_err / 4.0).ceil().max(1.0);
-    let err_ticks: Vec<f64> = (0..).map(|i| i as f64 * err_step).take_while(|t| *t <= max_err).collect();
+    let err_ticks: Vec<f64> = if mini {
+        chartjs_skip(mini_ticks(0.0, max_err, Some(0)), 208.0)
+    } else {
+        (0..).map(|i| i as f64 * err_step).take_while(|t| *t <= max_err).collect()
+    };
     let err = chart.err.clone();
     let labels = chart.labels.clone();
     let legend = |text: &'static str, sig: RwSignal<bool>, marker: AnyView, class: &'static str| view! {
@@ -1026,9 +1040,10 @@ fn ResultChart(chart: ChartVm) -> impl IntoView {
             <div class:lineThrough=move || !sig.get()>{text}</div>
         </button>
     };
+    let y_title = y_title.unwrap_or_else(|| "Words per Minute".into());
     view! {
-        <div class="resultChartWrapper">
-            <div class="chartLegend">
+        <div class="resultChartWrapper" class:miniResultChart=mini>
+            <div class="chartLegend" class:hidden=mini>
                 <button type="button" tabindex="-1" class="textButton legendButton"
                     on:click=move |_| controller::apply_setting("startGraphsAtZero", &serde_json::Value::Bool(!ui.config.with_untracked(|c| c.start_graphs_at_zero)))>
                     <i class="fa-chart-line fas"></i>"scale"
@@ -1037,7 +1052,7 @@ fn ResultChart(chart: ChartVm) -> impl IntoView {
                 {legend("burst", show_burst, view! { <div class="legendLine"></div> }.into_any(), "legendSub")}
                 {legend("errors", show_errors, view! { <i class="fa-times fas"></i> }.into_any(), "legendError")}
             </div>
-            <div class="yTitle">"Words per Minute"</div>
+            <div class="yTitle">{y_title}</div>
             <div class="yTitle right">"Errors"</div>
             <div class="plot">
                 {move || ticks().into_iter().map(|t| {
@@ -1088,8 +1103,9 @@ fn Footer() -> impl IntoView {
             <i class=format!("{icon} fa-fw")></i>{text}
         </a>
     };
-    let theme_text = move || cfg.with(|c| c.theme.replace('_', " "));
-    let theme_fav = move || cfg.with(|c| c.fav_themes.contains(&c.theme));
+    let indicator = Memo::new(move |_| crate::theme::indicator());
+    let theme_text = move || indicator.get().0;
+    let theme_fav = move || indicator.get().1;
     view! {
         <footer id="footer">
             <Show when=move || cfg.with(|c| c.show_key_tips)>
@@ -1121,7 +1137,8 @@ fn Footer() -> impl IntoView {
                 </div>
                 <div class="footerRight">
                     <button type="button" class="textButton" aria-label="Shift-click to toggle custom theme"
-                        on:click=move |_| cl.show_subgroup(ui, "theme")>
+                        data-balloon-pos="left"
+                        on:click=move |e: ev::MouseEvent| if let Some(key) = crate::theme::indicator_click(e.shift_key()) { cl.show_subgroup(ui, key) }>
                         <div class="relative">
                             <Show when=theme_fav>
                                 <div class="favIndicator"><i class="fa-star fas" style="font-size: 0.5em"></i></div>
@@ -1130,7 +1147,7 @@ fn Footer() -> impl IntoView {
                         </div>
                         <div class="text">{theme_text}</div>
                     </button>
-                    <button type="button" class="textButton flex" on:click=move |_| ui.notify("Version history is not ported yet".into())>
+                    <button type="button" class="textButton flex" on:click=move |_| crate::version_history::show()>
                         <i class="fa-code-branch fas fa-fw"></i>
                         <div class="text">"localhost"</div>
                     </button>
@@ -1228,7 +1245,8 @@ impl CommandLineState {
     fn hide(&self, ui: Ui) {
         self.open.set(false);
         // drop any theme preview
-        apply_theme(&ui.config.with_untracked(|c| c.theme.clone()));
+        let _ = ui;
+        crate::theme::clear_preview();
         let _ = set_timeout(focus_input, std::time::Duration::ZERO);
     }
 }
@@ -1252,11 +1270,27 @@ fn CommandLine() -> impl IntoView {
             None if single && input.is_empty() => Vec::new(),
             None if single && !input.trim_start_matches('>').trim().is_empty() => {
                 // the auto switch theme pickers are not part of the single list
-                let all: Vec<_> = groups
-                    .iter()
-                    .filter(|g| !matches!(g.config_key.as_deref(), Some("themeLight" | "themeDark")))
-                    .flat_map(|g| g.list.iter().cloned())
-                    .collect();
+                // root order, each subgroup expanded in place; subgroups with no
+                // root command (presets) at the end
+                let skip = |g: &crate::commandline::Subgroup| matches!(g.config_key.as_deref(), Some("themeLight" | "themeDark"));
+                let mut used = vec![false; groups.len()];
+                let mut all: Vec<_> = Vec::new();
+                for c in &root {
+                    match c.action {
+                        crate::commandline::Action::Open(i) => {
+                            used[i] = true;
+                            if !skip(&groups[i]) {
+                                all.extend(groups[i].list.iter().cloned());
+                            }
+                        }
+                        _ => all.push(c.clone()),
+                    }
+                }
+                for (i, g) in groups.iter().enumerate() {
+                    if !used[i] && !skip(g) {
+                        all.extend(g.list.iter().cloned());
+                    }
+                }
                 crate::commandline::filter(&all, &input, true)
             }
             None => crate::commandline::filter(&root, &input, false),
@@ -1270,16 +1304,21 @@ fn CommandLine() -> impl IntoView {
         }
         let list = visible.get();
         if let Some(c) = list.get(cl.active.get()) {
-            if let crate::commandline::Action::Set { key, value } = &c.action {
-                if key == "theme" {
+            match &c.action {
+                crate::commandline::Action::Set { key, value } if key == "theme" => {
                     if let Some(name) = value.as_str() {
-                        apply_theme(name);
+                        crate::theme::preview(name, None);
                     }
                     return;
                 }
+                crate::commandline::Action::SetCustomTheme(colors) => {
+                    crate::theme::preview("custom", Some(colors.clone()));
+                    return;
+                }
+                _ => {}
             }
         }
-        apply_theme(&ui.config.with_untracked(|c| c.theme.clone()));
+        crate::theme::clear_preview();
     });
 
     let run = move |index: usize| {
@@ -1298,6 +1337,15 @@ fn CommandLine() -> impl IntoView {
             crate::commandline::Action::ToggleFunbox(name) => {
                 cl.hide(ui);
                 controller::toggle_funbox(name);
+            }
+            crate::commandline::Action::SetCustomTheme(colors) => {
+                cl.hide(ui);
+                controller::apply_setting("customTheme", &serde_json::json!(true));
+                controller::apply_setting("customThemeColors", &serde_json::json!(colors));
+            }
+            crate::commandline::Action::RandomizeTheme => {
+                cl.hide(ui);
+                crate::theme::randomize();
             }
             crate::commandline::Action::ToggleTag(id) => match id {
                 Some(id) => crate::tags::toggle_tag_active(&id),

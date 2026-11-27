@@ -415,6 +415,7 @@ pub async fn add(State(state): State<Arc<AppState>>, auth: Auth, Body(body): Bod
     add_number(&mut user, "startedTests", e.restart_count + 1.0);
     add_number(&mut user, "completedTests", 1.0);
     add_number(&mut user, "timeTyping", typed_seconds);
+    crate::public::update_stats(&conn, e.restart_count, typed_seconds)?;
 
     let stop_on_letter_triggered = e.stop_on_letter && e.acc < 100.0;
     let valid_result_criteria = can_funbox_get_pb(&e.funbox) && !e.bailed_out && eligible && !stop_on_letter_triggered;
@@ -432,6 +433,19 @@ pub async fn add(State(state): State<Arc<AppState>>, auth: Auth, Body(body): Bod
     }
 
     let streak = update_streak(&mut user, timestamp, now);
+    // the 365 day streak badge (id 14), unless it is owned or waiting in the inbox
+    let badge_waiting_in_inbox = user["inbox"].as_array().into_iter().flatten().any(|m| {
+        m["rewards"].as_array().into_iter().flatten().any(|r| r["type"] == "badge" && r["item"]["id"] == 14)
+    });
+    let has_badge = user["inventory"]["badges"].as_array().into_iter().flatten().any(|b| b["id"] == 14);
+    if streak >= 365.0 && !has_badge && !badge_waiting_in_inbox {
+        let mail = crate::inbox::build_monkey_mail(
+            "Badge",
+            "Congratulations for reaching a 365 day streak! You have been awarded a special badge. Now, go touch some grass.",
+            vec![json!({ "type": "badge", "item": { "id": 14 } })],
+        );
+        crate::inbox::push_mail(&mut user, vec![mail], cfg);
+    }
 
     let xp_cfg = state.xp_config();
     let xp = engine::xp::calculate_xp(
