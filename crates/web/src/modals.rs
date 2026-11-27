@@ -271,7 +271,7 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
         if !lengths.iter().any(|l| l == "4") {
             custom.set(None);
         } else if custom.get_untracked().is_none() {
-            let number = |p: &str| crate::simple_modal::SimpleInput { label: None, placeholder: p.into(), init: String::new(), number: true };
+            let number = |p: &str| crate::simple_modal::SimpleInput { label: None, placeholder: p.into(), init: String::new(), kind: crate::simple_modal::InputKind::Number };
             crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
                 title: "Enter minimum and maximum number of words".into(),
                 text: None,
@@ -279,6 +279,7 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
                 button_text: "save".into(),
                 live: None,
                 note_html: None,
+                valid: None,
                 on_submit: std::sync::Arc::new(move |v: Vec<String>| {
                     let parse = |s: &String| s.trim().parse::<u32>().ok().filter(|n| *n > 0);
                     if let (Some(min), Some(max)) = (v.first().and_then(parse), v.get(1).and_then(parse)) {
@@ -390,7 +391,11 @@ fn contact(open: RwSignal<Option<ModalId>>) -> impl IntoView {
                 "Feel free to send an email to contact@monkeytype.com. For business inquiries, email jack@monkeytype.com (the buttons below will open the default mail client)."
                 <br/><br/>
                 "Please "<span class="textError">"do not send"</span>" requests to delete account, update email, update name or clear personal bests - you can do that in the "
-                <a href="#" on:click=move |e: ev::MouseEvent| e.prevent_default()>"account settings"</a>" page."
+                <a href="/account-settings" on:click=move |e: ev::MouseEvent| {
+                    e.prevent_default();
+                    close_modal(open, ModalId::Contact);
+                    crate::controller::show_page(crate::view_model::Page::AccountSettings);
+                }>"account settings"</a>" page."
             </div>
             <div class="contactButtons">
                 {mail("Question", "fa-question-circle", "mailto:contact@monkeytype.com?subject=[Question] ")}
@@ -776,6 +781,7 @@ fn saved_texts(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
             button_text: "delete".into(),
             live: None,
             note_html: None,
+            valid: None,
             on_submit: std::sync::Arc::new(move |_| {
                 controller::saved_text_delete(&name, long);
                 controller::set_custom_text_indicator(None);
@@ -792,6 +798,7 @@ fn saved_texts(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
             button_text: "reset".into(),
             live: None,
             note_html: None,
+            valid: None,
             on_submit: std::sync::Arc::new(move |_| {
                 controller::reset_long_text_progress(&name);
                 refresh();

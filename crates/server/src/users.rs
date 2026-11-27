@@ -85,7 +85,7 @@ pub struct PbQuery {
 }
 
 /// `GET /users/personalBests?mode=&mode2=`.
-pub async fn personal_bests(State(state): State<Arc<AppState>>, auth: Auth, Query(q): Query<PbQuery>) -> ApiResult {
+pub async fn personal_bests(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth, Query(q): Query<PbQuery>) -> ApiResult {
     let user = load_user(&state, &auth.uid)?;
     let data = user["personalBests"][&q.mode][&q.mode2].clone();
     Result::Ok(Ok("Personal bests retrieved", if data.is_null() { json!({}) } else { data }))

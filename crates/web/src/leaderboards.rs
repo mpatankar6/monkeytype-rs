@@ -746,10 +746,11 @@ fn go_to_page_modal(on_page: impl Fn(usize) + Send + Sync + 'static) {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Go to page".into(),
         text: None,
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "Page number".into(), init: String::new(), number: true }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "Page number".into(), init: String::new(), kind: crate::simple_modal::InputKind::Number }],
         button_text: "Go".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             if let Ok(n) = v[0].trim().parse::<usize>()
                 && n >= 1

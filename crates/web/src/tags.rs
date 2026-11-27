@@ -241,10 +241,11 @@ pub fn show_add_tag_modal() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Add new tag".into(),
         text: None,
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "tag name".into(), init: String::new(), number: false }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "tag name".into(), init: String::new(), kind: crate::simple_modal::InputKind::Text }],
         button_text: "add".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: Arc::new(|v: Vec<String>| {
             let name = normalize_name(&v[0]);
             if let Some(e) = name_error(&name) {
@@ -265,10 +266,11 @@ fn show_rename_tag_modal(tag: Tag) {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Edit tag name".into(),
         text: None,
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: tag.name.clone(), number: false }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: tag.name.clone(), kind: crate::simple_modal::InputKind::Text }],
         button_text: "save".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: Arc::new(move |v: Vec<String>| {
             let name = normalize_name(&v[0]);
             if let Some(e) = name_error(&name) {
@@ -301,6 +303,7 @@ fn show_clear_tag_pbs_modal(tag: Tag) {
         button_text: "clear".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: Arc::new(move |_| {
             let id = tag.id.clone();
             leptos::task::spawn_local(async move {
@@ -328,6 +331,7 @@ fn show_delete_tag_modal(tag: Tag) {
         button_text: "delete".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: Arc::new(move |_| {
             let id = tag.id.clone();
             leptos::task::spawn_local(async move {
@@ -677,6 +681,7 @@ fn show_delete_preset_modal(id: String, name: String) {
         button_text: "delete".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: Arc::new(move |_| {
             let id = id.clone();
             leptos::task::spawn_local(async move {

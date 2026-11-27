@@ -3,7 +3,9 @@
 //! next to the web app. Accounts are email and password (upstream uses
 //! Firebase) and data lives in SQLite (upstream uses MongoDB and Redis).
 
+pub mod account;
 pub mod api;
+pub mod ape_keys;
 pub mod auth;
 pub mod db;
 pub mod leaderboards;
@@ -88,9 +90,18 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/auth/signup", post(auth::sign_up))
         .route("/auth/signin", post(auth::sign_in))
         .route("/auth/signout", post(auth::sign_out))
-        .route("/users", get(users::get))
+        .route("/auth/reauthenticate", post(auth::reauthenticate))
+        .route("/users", get(users::get).delete(account::delete))
+        .route("/users/reset", patch(account::reset))
+        .route("/users/name", patch(account::update_name))
+        .route("/users/email", patch(account::update_email))
+        .route("/users/password", patch(account::update_password))
+        .route("/users/optOutOfLeaderboards", post(account::opt_out_of_leaderboards))
+        .route("/users/setStreakHourOffset", post(account::set_streak_hour_offset))
+        .route("/users/revokeAllTokens", post(account::revoke_all_tokens))
+        .route("/users/discord/oauth", get(account::discord_oauth))
         .route("/users/checkName/{name}", get(users::check_name))
-        .route("/users/personalBests", get(users::personal_bests))
+        .route("/users/personalBests", get(users::personal_bests).delete(account::clear_pbs))
         .route("/users/tags", get(tags::get).post(tags::add).patch(tags::edit))
         .route("/users/tags/{tag_id}", delete(tags::remove))
         .route("/users/tags/{tag_id}/personalBest", delete(tags::remove_pb))
@@ -99,6 +110,8 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/users/leaderboardMemory", patch(users::update_lb_memory))
         .route("/users/profile", patch(users::update_profile))
         .route("/users/{uid_or_name}/profile", get(users::get_profile))
+        .route("/ape-keys", get(ape_keys::get).post(ape_keys::add))
+        .route("/ape-keys/{ape_key_id}", patch(ape_keys::edit).delete(ape_keys::remove))
         .route("/presets", get(presets::get).post(presets::add).patch(presets::edit))
         .route("/presets/{preset_id}", delete(presets::remove))
         .route("/leaderboards", get(leaderboards::get))

@@ -60,28 +60,71 @@ impl IntoResponse for ApiError {
 
 pub type ApiResult = Result<Ok, ApiError>;
 
-/// The signed-in user (`req.ctx.decodedToken.uid`).
+/// The signed-in user (`req.ctx.decodedToken.uid`), from a session token.
 pub struct Auth {
     pub uid: String,
     pub token: String,
 }
 
-fn bearer(parts: &Parts) -> Option<String> {
-    let header = parts.headers.get("authorization")?.to_str().ok()?;
-    header.strip_prefix("Bearer ").map(|t| t.trim().to_string())
+/// An endpoint with `requireFreshToken`: the session was signed into (or
+/// reauthenticated) less than a minute ago.
+pub struct FreshAuth(pub Auth);
+
+/// An endpoint with `acceptApeKeys`: a session token or an Ape key.
+pub struct ApeAuth {
+    pub uid: String,
+}
+
+enum Credentials {
+    Bearer(String),
+    ApeKey(String),
+}
+
+/// `authenticateWithAuthHeader`'s scheme check.
+fn credentials(parts: &Parts) -> Result<Option<Credentials>, ApiError> {
+    let Some(header) = parts.headers.get("authorization").and_then(|h| h.to_str().ok()) else {
+        return Result::Ok(None);
+    };
+    let mut split = header.split(' ');
+    let scheme = split.next().unwrap_or_default().trim();
+    let Some(token) = split.next() else {
+        return Err(ApiError::new(401, "Missing authentication token"));
+    };
+    match scheme {
+        "Bearer" => Result::Ok(Some(Credentials::Bearer(token.trim().to_string()))),
+        "ApeKey" => Result::Ok(Some(Credentials::ApeKey(token.trim().to_string()))),
+        _ => Err(ApiError::new(401, "Unknown authentication scheme")),
+    }
+}
+
+fn missing() -> ApiError {
+    ApiError::new(401, "Unauthorized\nStack: endpoint: requires authentication")
+}
+
+fn bearer_session(state: &AppState, token: String) -> Result<(Auth, i64), ApiError> {
+    match crate::db::session(&state.db.conn(), &token)? {
+        Some((uid, created_at)) => Result::Ok((Auth { uid, token }, created_at)),
+        None => Err(ApiError::new(401, "Token expired - please login again")),
+    }
+}
+
+/// An Ape key sent to an endpoint that does not take them.
+fn ape_key_refused(state: &AppState) -> ApiError {
+    if state.configuration["apeKeys"]["acceptKeys"].as_bool() != Some(true) {
+        ApiError::new(503, "ApeKeys are not being accepted at this time")
+    } else {
+        ApiError::new(401, "This endpoint does not accept ApeKeys")
+    }
 }
 
 impl FromRequestParts<Arc<AppState>> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
-        let Some(token) = bearer(parts) else {
-            return Err(ApiError::new(401, "Unauthorized\nStack: endpoint: requires authentication"));
-        };
-        let uid = crate::db::session_uid(&state.db.conn(), &token)?;
-        match uid {
-            Some(uid) => Result::Ok(Auth { uid, token }),
-            None => Err(ApiError::new(401, "Token expired - please login again")),
+        match credentials(parts)? {
+            None => Err(missing()),
+            Some(Credentials::ApeKey(_)) => Err(ape_key_refused(state)),
+            Some(Credentials::Bearer(token)) => bearer_session(state, token).map(|(a, _)| a),
         }
     }
 }
@@ -90,10 +133,45 @@ impl OptionalFromRequestParts<Arc<AppState>> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Option<Self>, Self::Rejection> {
-        if bearer(parts).is_none() {
+        if credentials(parts)?.is_none() {
             return Result::Ok(None);
         }
         <Auth as FromRequestParts<Arc<AppState>>>::from_request_parts(parts, state).await.map(Some)
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for FreshAuth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
+        match credentials(parts)? {
+            None => Err(missing()),
+            Some(Credentials::ApeKey(_)) => Err(ape_key_refused(state)),
+            Some(Credentials::Bearer(token)) => {
+                let (auth, created_at) = bearer_session(state, token)?;
+                if now_ms() as i64 - created_at > 60_000 {
+                    return Err(ApiError::new(401, "Unauthorized\nStack: This endpoint requires a fresh token"));
+                }
+                Result::Ok(FreshAuth(auth))
+            }
+        }
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for ApeAuth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
+        match credentials(parts)? {
+            None => Err(missing()),
+            Some(Credentials::Bearer(token)) => bearer_session(state, token).map(|(a, _)| ApeAuth { uid: a.uid }),
+            Some(Credentials::ApeKey(key)) => {
+                if state.configuration["apeKeys"]["acceptKeys"].as_bool() != Some(true) {
+                    return Err(ApiError::new(503, "ApeKeys are not being accepted at this time"));
+                }
+                crate::ape_keys::authenticate(state, &key).map(|uid| ApeAuth { uid })
+            }
+        }
     }
 }
 

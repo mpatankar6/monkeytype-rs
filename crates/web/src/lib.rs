@@ -3,6 +3,7 @@
 mod about;
 mod account;
 mod account_page;
+mod account_settings;
 mod app;
 mod commandline;
 mod controller;

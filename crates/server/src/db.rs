@@ -79,6 +79,13 @@ impl Db {
                  expires_at INTEGER NOT NULL,
                  PRIMARY KEY (week, uid)
              );
+             CREATE TABLE IF NOT EXISTS ape_keys (
+                 id TEXT PRIMARY KEY,
+                 uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+                 hash TEXT NOT NULL,
+                 doc TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS ape_keys_uid ON ape_keys (uid);
              CREATE INDEX IF NOT EXISTS weekly_xp_leaderboards_xp ON weekly_xp_leaderboards (week, xp DESC, uid DESC);",
         )?;
         Ok(Self(Mutex::new(conn)))
@@ -131,6 +138,7 @@ pub fn name_taken(conn: &Connection, name: &str, except_uid: Option<&str>) -> ru
     Ok(uid.is_some_and(|u| Some(u.as_str()) != except_uid))
 }
 
-pub fn session_uid(conn: &Connection, token: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT uid FROM sessions WHERE token = ?1", params![token], |r| r.get(0)).optional()
+/// A session's user and when it was signed into.
+pub fn session(conn: &Connection, token: &str) -> rusqlite::Result<Option<(String, i64)>> {
+    conn.query_row("SELECT uid, created_at FROM sessions WHERE token = ?1", params![token], |r| Ok((r.get(0)?, r.get(1)?))).optional()
 }

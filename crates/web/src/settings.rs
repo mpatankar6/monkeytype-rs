@@ -667,6 +667,7 @@ pub fn SettingsPage() -> impl IntoView {
                     button_text: "reset".into(),
                     live: None,
                     note_html: None,
+                    valid: None,
                     on_submit: std::sync::Arc::new(|_| controller::reset_settings()),
                 });
             }>"reset settings"</button>
@@ -695,7 +696,7 @@ pub fn SettingsPage() -> impl IntoView {
                         if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
                             let _ = s.set_item("accountSettingsMessageDismissed", "true");
                         }
-                        ui.notify("Account settings are not ported yet".into());
+                        controller::show_page(crate::view_model::Page::AccountSettings);
                     }>"go to account settings"</button>
                 </div>
             </Show>

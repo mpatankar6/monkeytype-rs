@@ -241,8 +241,8 @@ impl LbQuery {
 
     /// `getFriendsOnlyUid`: friends lists are not ported, so like upstream
     /// with connections switched off.
-    fn check_friends(&self, auth: Option<&Auth>, state: &AppState) -> Result<(), ApiError> {
-        if auth.is_some() && self.friends_only == Some(true) && state.configuration["connections"]["enabled"].as_bool() != Some(true) {
+    fn check_friends(&self, signed_in: bool, state: &AppState) -> Result<(), ApiError> {
+        if signed_in && self.friends_only == Some(true) && state.configuration["connections"]["enabled"].as_bool() != Some(true) {
             return Err(ApiError::new(503, "This feature is currently unavailable."));
         }
         Result::Ok(())
@@ -263,7 +263,7 @@ pub async fn get(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q
     if mode != "time" || (mode2 != "15" && mode2 != "60") || language != "english" {
         return Err(ApiError::new(404, "There is no leaderboard for this mode"));
     }
-    q.check_friends(auth.as_ref(), &state)?;
+    q.check_friends(auth.is_some(), &state)?;
     let key = lb_key(language, mode, mode2);
     let conn = state.db.conn();
     let mut stmt = conn.prepare("SELECT entry FROM leaderboards WHERE lb = ?1 ORDER BY rank LIMIT ?2 OFFSET ?3")?;
@@ -274,9 +274,9 @@ pub async fn get(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q
 }
 
 /// `GET /leaderboards/rank`.
-pub async fn get_rank(State(state): State<Arc<AppState>>, auth: Auth, Q(q): Q<LbQuery>) -> ApiResult {
+pub async fn get_rank(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth, Q(q): Q<LbQuery>) -> ApiResult {
     let (language, mode, mode2) = q.mode()?;
-    q.check_friends(Some(&auth), &state)?;
+    q.check_friends(true, &state)?;
     let entry: Option<String> = state
         .db
         .conn()
@@ -407,7 +407,7 @@ fn daily_board_key(state: &AppState, q: &LbQuery) -> Result<String, ApiError> {
 pub async fn get_daily(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q<LbQuery>) -> ApiResult {
     let key = daily_board_key(&state, &q)?;
     let (page, size) = q.pagination()?;
-    q.check_friends(auth.as_ref(), &state)?;
+    q.check_friends(auth.is_some(), &state)?;
     let conn = state.db.conn();
     purge_expired(&conn, now_ms())?;
     let mut stmt =
@@ -437,7 +437,7 @@ pub async fn get_daily(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q
 /// `GET /leaderboards/daily/rank`.
 pub async fn get_daily_rank(State(state): State<Arc<AppState>>, auth: Auth, Q(q): Q<LbQuery>) -> ApiResult {
     let key = daily_board_key(&state, &q)?;
-    q.check_friends(Some(&auth), &state)?;
+    q.check_friends(true, &state)?;
     let conn = state.db.conn();
     let entry = match rev_rank(&conn, "daily_leaderboards", "key", "score", &key, &auth.uid)? {
         Some(rank) => {
@@ -504,7 +504,7 @@ fn weekly_board(state: &AppState, q: &LbQuery) -> Result<i64, ApiError> {
 pub async fn get_weekly_xp(State(state): State<Arc<AppState>>, auth: Option<Auth>, Q(q): Q<LbQuery>) -> ApiResult {
     let week = weekly_board(&state, &q)?;
     let (page, size) = q.pagination()?;
-    q.check_friends(auth.as_ref(), &state)?;
+    q.check_friends(auth.is_some(), &state)?;
     let conn = state.db.conn();
     purge_expired(&conn, now_ms())?;
     let mut stmt =
@@ -527,7 +527,7 @@ pub async fn get_weekly_xp(State(state): State<Arc<AppState>>, auth: Option<Auth
 /// `GET /leaderboards/xp/weekly/rank`.
 pub async fn get_weekly_xp_rank(State(state): State<Arc<AppState>>, auth: Auth, Q(q): Q<LbQuery>) -> ApiResult {
     let week = weekly_board(&state, &q)?;
-    q.check_friends(Some(&auth), &state)?;
+    q.check_friends(true, &state)?;
     let conn = state.db.conn();
     let entry = match rev_rank(&conn, "weekly_xp_leaderboards", "week", "xp", &week, &auth.uid)? {
         Some(rank) => {

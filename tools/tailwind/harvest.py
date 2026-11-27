@@ -23,6 +23,7 @@ SOURCES = [
     "crates/web/src/tags.rs",
     "crates/web/src/leaderboards.rs",
     "crates/web/src/profile.rs",
+    "crates/web/src/account_settings.rs",
 ]
 
 

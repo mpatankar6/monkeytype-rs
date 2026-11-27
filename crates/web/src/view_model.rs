@@ -20,6 +20,8 @@ pub enum Page {
     Profile,
     /// `/profile`: the lookup.
     ProfileSearch,
+    /// `/account-settings?tab=`.
+    AccountSettings,
 }
 
 #[derive(Debug, Clone, PartialEq)]

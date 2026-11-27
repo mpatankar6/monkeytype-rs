@@ -100,6 +100,7 @@ pub fn App() -> impl IntoView {
     provide_context(account);
     crate::tags::init();
     crate::profile::init();
+    crate::account_settings::init();
 
     Effect::new(move |_| apply_theme(&ui.config.with(|c| c.theme.clone())));
     // Funbox.tsx: body classes and funbox stylesheets
@@ -254,6 +255,7 @@ pub fn App() -> impl IntoView {
                     Page::Leaderboards => view! { <crate::leaderboards::LeaderboardPage/> }.into_any(),
                     Page::Profile => view! { <crate::profile::ProfilePage/> }.into_any(),
                     Page::ProfileSearch => view! { <crate::profile::ProfileSearchPage/> }.into_any(),
+                    Page::AccountSettings => view! { <crate::account_settings::AccountSettingsPage/> }.into_any(),
                 }}
             </main>
             <Footer/>
@@ -264,6 +266,7 @@ pub fn App() -> impl IntoView {
             <crate::simple_modal::SimpleModal/>
             <crate::modals::Modals/>
             <crate::tags::TagModals/>
+            <crate::account_settings::AccountSettingsModals/>
             <crate::profile::EditProfileModal/>
             <ScrollToTop/>
             // Overlays.tsx: the touch-device command line button

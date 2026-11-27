@@ -895,9 +895,88 @@ pub(crate) fn ActivityCalendar(
 // ---------------------------------------------------------------------------
 // filters (`Filters.tsx`)
 
+fn update_filter_presets(f: impl FnOnce(&mut Vec<Value>)) {
+    if let Some(a) = crate::account::get() {
+        a.user.update(|u| {
+            if let Some(u) = u {
+                if !u["resultFilterPresets"].is_array() {
+                    u["resultFilterPresets"] = json!([]);
+                }
+                if let Some(p) = u["resultFilterPresets"].as_array_mut() {
+                    f(p)
+                }
+            }
+        });
+    }
+}
+
+fn notify_ui(f: impl FnOnce(Ui)) {
+    if let Some(ui) = crate::controller::ui() {
+        f(ui)
+    }
+}
+
+/// The "save as preset" simple modal (`insertResultFilterPreset`).
+fn show_save_filter_preset_modal(filters: RwSignal<Filters>) {
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "New Filter Preset".into(),
+        text: None,
+        inputs: vec![crate::simple_modal::SimpleInput::new(crate::simple_modal::InputKind::Text, "Preset Name")],
+        button_text: "add".into(),
+        live: None,
+        note_html: None,
+        valid: Some(std::sync::Arc::new(|v: &[String]| crate::tags::name_error(&crate::tags::normalize_name(&v[0])).is_none())),
+        on_submit: std::sync::Arc::new(move |v: Vec<String>| {
+            let name = crate::tags::normalize_name(&v[0]).replace(' ', "_");
+            let mut preset = filters.get_untracked();
+            preset.insert("_id".into(), json!("tmp"));
+            preset.insert("name".into(), json!(name));
+            leptos::task::spawn_local(async move {
+                let (status, body) = crate::account::call("POST", "/users/resultFilterPresets", Some(&Value::Object(preset.clone()))).await;
+                if status != 200 {
+                    let msg = body["message"].as_str().unwrap_or("Unknown error").to_string();
+                    notify_ui(|ui| ui.notify_error(format!("Error creating filter preset: Failed to insert result filter presets: {msg}")));
+                    return;
+                }
+                preset.insert("_id".into(), body["data"].clone());
+                update_filter_presets(|p| p.push(Value::Object(preset)));
+                notify_ui(|ui| ui.notify_success("Filter preset created".into()));
+            });
+        }),
+    });
+}
+
+fn show_delete_filter_preset_modal(id: String, name: String) {
+    crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
+        title: "Delete Filter Preset".into(),
+        text: Some(format!("Are you sure you want to delete preset {name}?")),
+        inputs: vec![],
+        button_text: "delete".into(),
+        live: None,
+        note_html: None,
+        valid: None,
+        on_submit: std::sync::Arc::new(move |_| {
+            let id = id.clone();
+            leptos::task::spawn_local(async move {
+                let (status, body) = crate::account::call("DELETE", &format!("/users/resultFilterPresets/{id}"), None).await;
+                if status != 200 {
+                    let msg = body["message"].as_str().unwrap_or("Unknown error").to_string();
+                    notify_ui(|ui| ui.notify_error(format!("Error deleting filter preset: Failed to delete result filter presets: {msg}")));
+                    return;
+                }
+                update_filter_presets(|p| p.retain(|p| p["_id"] != id.as_str()));
+                notify_ui(|ui| ui.notify_success("Filter preset removed".into()));
+            });
+        }),
+    });
+}
+
 #[component]
 fn FiltersView(filters: RwSignal<Filters>) -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
+    let account = use_context::<crate::account::Account>().unwrap();
+    // `useResultFilterPresetsLiveQuery`
+    let presets = move || account.user.with(|u| u.as_ref().and_then(|u| u["resultFilterPresets"].as_array().cloned()).unwrap_or_default());
     let advanced = RwSignal::new(false);
     let button_group = move |group: &'static str, single: bool, class_override: Option<&'static str>, format: fn(&str) -> String| {
         let keys: Vec<String> = filters.with_untracked(|f| f.get(group).and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default());
@@ -961,13 +1040,37 @@ fn FiltersView(filters: RwSignal<Filters>) -> impl IntoView {
     };
     view! {
         <div class="flex flex-col gap-8">
+            <Show when=move || !presets().is_empty()>
+                <div>
+                    {h3("fa-sliders-h", "filter presets", "")}
+                    <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <For each=presets key=|p| p["_id"].to_string() let:preset>
+                            {
+                                let name = preset["name"].as_str().unwrap_or_default().replace('_', " ");
+                                let id = preset["_id"].as_str().unwrap_or_default().to_string();
+                                let delete_name = name.clone();
+                                view! {
+                                    <div class="flex w-full flex-row gap-2">
+                                        <button type="button" class=button_class(Variant::Button, false, false, "w-full")
+                                            on:click=move |_| filters.set(merge_with_defaults(&preset))>{name}</button>
+                                        <button type="button" class=button_class(Variant::Button, false, false, "")
+                                            on:click=move |_| show_delete_filter_preset_modal(id.clone(), delete_name.clone())>
+                                            <i class="fa-trash fas fa-fw"></i>
+                                        </button>
+                                    </div>
+                                }
+                            }
+                        </For>
+                    </div>
+                </div>
+            </Show>
             <div>
                 {h3("fa-filter", "filters", "")}
                 <div class="mb-4 grid gap-4 sm:grid-cols-2 lg:flex lg:justify-evenly [&>button]:w-full">
                     {top_button("all", None, Box::new(move || filters.set(default_filters())))}
                     {top_button("current settings", None, Box::new(move || filters.set(ui.config.with_untracked(from_current_settings))))}
                     {top_button("advanced", Some(advanced), Box::new(move || advanced.update(|a| *a = !*a)))}
-                    {top_button("save as preset", None, Box::new(move || ui.notify("Filter presets are not available on this server".into())))}
+                    {top_button("save as preset", None, Box::new(move || show_save_filter_preset_modal(filters)))}
                 </div>
                 <div class="flex place-items-center gap-4 flex-row mb-4 block lg:hidden"><div class="h-1 w-full rounded bg-sub-alt"></div></div>
                 {button_group("date", true, Some("grid gap-4 sm:grid-cols-2 lg:flex lg:justify-evenly [&>button]:w-full [&>button]:last:col-span-2"), |k| match k {

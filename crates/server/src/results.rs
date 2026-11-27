@@ -534,7 +534,7 @@ fn minify(mut r: Value) -> Value {
 }
 
 /// `GET /results`: `getResults`.
-pub async fn get(State(state): State<Arc<AppState>>, auth: Auth, Query(q): Query<GetQuery>) -> ApiResult {
+pub async fn get(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth, Query(q): Query<GetQuery>) -> ApiResult {
     let cfg = &state.configuration["results"];
     let max_limit = cfg["limits"]["regularUser"].as_u64().unwrap_or(1000) as u32;
     let offset = q.offset.unwrap_or(0);
@@ -574,11 +574,11 @@ fn one(state: &AppState, uid: &str, id: Option<&str>) -> Result<Value, ApiError>
 }
 
 /// `GET /results/id/:resultId`.
-pub async fn get_by_id(State(state): State<Arc<AppState>>, auth: Auth, Path(id): Path<String>) -> ApiResult {
+pub async fn get_by_id(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth, Path(id): Path<String>) -> ApiResult {
     Result::Ok(Ok("Result retrieved", one(&state, &auth.uid, Some(&id))?))
 }
 
 /// `GET /results/last`.
-pub async fn get_last(State(state): State<Arc<AppState>>, auth: Auth) -> ApiResult {
+pub async fn get_last(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth) -> ApiResult {
     Result::Ok(Ok("Result retrieved", one(&state, &auth.uid, None)?))
 }

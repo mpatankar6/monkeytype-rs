@@ -6,13 +6,37 @@ use std::sync::Arc;
 
 use leptos::{ev, html, prelude::*};
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum InputKind {
+    Text,
+    Number,
+    Password,
+    /// `Checkbox.tsx` with the input's `label`; its value is "true" or "false".
+    Checkbox,
+}
+
 #[derive(Clone)]
 pub struct SimpleInput {
     pub label: Option<String>,
     pub placeholder: String,
     pub init: String,
-    pub number: bool,
+    pub kind: InputKind,
 }
+
+impl SimpleInput {
+    pub fn new(kind: InputKind, placeholder: &str) -> Self {
+        Self { label: None, placeholder: placeholder.into(), init: String::new(), kind }
+    }
+
+    pub fn checkbox(label: &str) -> Self {
+        Self { label: Some(label.into()), placeholder: String::new(), init: "false".into(), kind: InputKind::Checkbox }
+    }
+}
+
+/// A line computed from the first input's value.
+pub type LiveText = Arc<dyn Fn(&str) -> String + Send + Sync>;
+/// A check over every input's value.
+pub type Validator = Arc<dyn Fn(&[String]) -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub struct SimpleModalConfig {
@@ -21,9 +45,12 @@ pub struct SimpleModalConfig {
     pub inputs: Vec<SimpleInput>,
     pub button_text: String,
     /// A line above the input computed from its value (`text-xs`).
-    pub live: Option<Arc<dyn Fn(&str) -> String + Send + Sync>>,
+    pub live: Option<LiveText>,
     /// HTML under the input (`text-xs`).
     pub note_html: Option<String>,
+    /// The form's schema check: the submit button is disabled until it
+    /// passes (`SubmitButton`).
+    pub valid: Option<Validator>,
     /// Called with the inputs' values, in order.
     pub on_submit: Arc<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -80,6 +107,9 @@ pub fn SimpleModal() -> impl IntoView {
     });
     let submit = move || {
         if let Some(cfg) = state.0.get_untracked() {
+            if cfg.valid.as_ref().is_some_and(|f| !values.with_untracked(|v| v.len() == cfg.inputs.len() && f(v))) {
+                return;
+            }
             close();
             (cfg.on_submit)(values.get_untracked());
         }
@@ -104,12 +134,20 @@ pub fn SimpleModal() -> impl IntoView {
                                     <div class="modalInputs">
                                         {cfg.inputs.clone().into_iter().enumerate().map(|(n, i)| {
                                             let value = move || values.with(|v| v.get(n).cloned().unwrap_or_default());
+                                            let set = move |t: String| values.update(|v| if let Some(x) = v.get_mut(n) { *x = t });
+                                            if i.kind == InputKind::Checkbox {
+                                                let checked = RwSignal::new(false);
+                                                Effect::new(move |_| set(checked.get().to_string()));
+                                                return crate::tags::checkbox(checked, i.label.clone().unwrap_or_default()).into_any();
+                                            }
+                                            let kind = match i.kind { InputKind::Number => "number", InputKind::Password => "password", _ => "text" };
                                             let field = view! {
-                                                <input class="input" type=if i.number { "number" } else { "text" }
+                                                <input class="input" type=kind
                                                     placeholder=i.placeholder.clone()
+                                                    autocomplete="off"
                                                     node_ref=(if n == 0 { input_ref } else { NodeRef::new() })
                                                     prop:value=value
-                                                    on:input=move |e| { let t = event_target_value(&e); values.update(|v| if let Some(x) = v.get_mut(n) { *x = t }) }/>
+                                                    on:input=move |e| set(event_target_value(&e))/>
                                             };
                                             match i.label.clone() {
                                                 Some(l) => view! { <label class="modalLabel"><div>{l}</div>{field}</label> }.into_any(),
@@ -119,7 +157,13 @@ pub fn SimpleModal() -> impl IntoView {
                                     </div>
                                 })}
                                 {cfg.note_html.clone().map(|h| view! { <div class="modalSmall" inner_html=h></div> })}
-                                <button type="submit" class="button fullWidth">{cfg.button_text.clone()}</button>
+                                {
+                                    let valid = cfg.valid.clone();
+                                    let count = cfg.inputs.len();
+                                    // the values are reset to this modal's inputs after it renders
+                                    let disabled = move || valid.as_ref().is_some_and(|f| !values.with(|v| v.len() == count && f(v)));
+                                    view! { <button type="submit" class="button fullWidth" disabled=disabled>{cfg.button_text.clone()}</button> }
+                                }
                             </form>
                         }
                     })}

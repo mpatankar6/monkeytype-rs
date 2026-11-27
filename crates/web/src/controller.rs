@@ -428,6 +428,7 @@ pub fn boot(ui: Ui) {
         "/login" => Some(Page::Login),
         "/account" => Some(Page::Account),
         "/leaderboards" => Some(Page::Leaderboards),
+        "/account-settings" => Some(Page::AccountSettings),
         p if p == "/profile" || p.starts_with("/profile/") => Some(crate::profile::set_from_path(p)),
         _ => None,
     };
@@ -461,6 +462,7 @@ pub fn sync_url(page: Page) {
         Page::Login => "/login",
         Page::Account => "/account",
         Page::Leaderboards => "/leaderboards",
+        Page::AccountSettings => "/account-settings",
         Page::ProfileSearch => "/profile",
         Page::Profile => {
             profile_path = format!("/profile/{}", js_sys::encode_uri_component(&crate::profile::current_name()));
@@ -474,6 +476,7 @@ pub fn sync_url(page: Page) {
         Page::Login => "Login | Monkeytype",
         Page::Account => "Account | Monkeytype",
         Page::Leaderboards => "Leaderboards | Monkeytype",
+        Page::AccountSettings => "AccountSettings | Monkeytype",
         Page::ProfileSearch | Page::Profile => "Profile | Monkeytype",
         Page::Test | Page::Result => "Monkeytype | A minimalistic, customizable typing test",
     };
@@ -499,6 +502,7 @@ pub fn on_popstate() {
         Some("/login") => show_page(Page::Login),
         Some("/account") => show_page(Page::Account),
         Some("/leaderboards") => show_page(Page::Leaderboards),
+        Some("/account-settings") => show_page(Page::AccountSettings),
         Some(p) if p == "/profile" || p.starts_with("/profile/") => {
             let page = crate::profile::set_from_path(p);
             show_page(page)
@@ -597,7 +601,7 @@ pub fn show_page(page: Page) {
     // the routes' auth guards
     let page = match page {
         Page::Login if crate::account::is_authenticated() => Page::Account,
-        Page::Account if !crate::account::is_authenticated() && !crate::account::is_loading() => Page::Login,
+        Page::Account | Page::AccountSettings if !crate::account::is_authenticated() && !crate::account::is_loading() => Page::Login,
         p => p,
     };
     with(|c| {
@@ -673,10 +677,11 @@ pub fn import_config() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "import settings".into(),
         text: None,
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: String::new(), number: false }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: String::new(), init: String::new(), kind: crate::simple_modal::InputKind::Text }],
         button_text: "import".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: std::sync::Arc::new(|v: Vec<String>| apply_config_json(&v[0])),
     });
 }
@@ -1643,10 +1648,11 @@ pub fn custom_font_prompt(ui: Ui) {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Custom font".into(),
         text: Some("Make sure you have the font installed on your computer before applying".into()),
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "font name".into(), init: String::new(), number: false }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "font name".into(), init: String::new(), kind: crate::simple_modal::InputKind::Text }],
         button_text: "apply".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let name = v[0].clone();
             // normalizeName: trim, spaces to underscores
@@ -1730,11 +1736,12 @@ pub fn copy_slow_words_list() {
             label: Some("WPM threshold:".into()),
             placeholder: "80".into(),
             init: engine::format::js_number_to_string(avg),
-            number: true,
+            kind: crate::simple_modal::InputKind::Number,
         }],
         button_text: "copy".into(),
         live: None,
         note_html: None,
+        valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| copy_slow_words(ui, &words, &bursts, &v[0])),
     });
 }
@@ -1766,7 +1773,7 @@ pub fn show_test_duration_modal() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Test Duration".into(),
         text: None,
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "duration".into(), init: time.to_string(), number: false }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "duration".into(), init: time.to_string(), kind: crate::simple_modal::InputKind::Text }],
         button_text: "apply".into(),
         live: Some(std::sync::Arc::new(|v: &str| {
             let d = crate::simple_modal::parse_duration(v);
@@ -1779,6 +1786,7 @@ pub fn show_test_duration_modal() {
             }
         })),
         note_html: Some(format!("You can use \u{201c}h\u{201d} for hours and \u{201c}m\u{201d} for minutes, for example \u{201c}1h30m\u{201d}.<br><br>{BAIL_OUT_NOTE}")),
+        valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let v = v[0].clone();
             let val = crate::simple_modal::parse_duration(&v);
@@ -1803,10 +1811,11 @@ pub fn show_word_amount_modal() {
     crate::simple_modal::show(crate::simple_modal::SimpleModalConfig {
         title: "Custom word amount".into(),
         text: None,
-        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "word amount".into(), init: words.to_string(), number: true }],
+        inputs: vec![crate::simple_modal::SimpleInput { label: None, placeholder: "word amount".into(), init: words.to_string(), kind: crate::simple_modal::InputKind::Number }],
         button_text: "apply".into(),
         live: None,
         note_html: Some(BAIL_OUT_NOTE.into()),
+        valid: None,
         on_submit: std::sync::Arc::new(move |v: Vec<String>| {
             let v = v[0].clone();
             let Ok(val) = v.trim().parse::<u32>() else {

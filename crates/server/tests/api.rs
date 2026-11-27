@@ -293,3 +293,118 @@ async fn profiles_and_leaderboards() {
     let (s, _) = b.call("GET", "/users/nobody/profile", None).await;
     assert_eq!(s, 404);
 }
+
+#[tokio::test]
+async fn account_settings() {
+    let mut c = Client::new();
+    let uid = c.sign_up("settings").await;
+    let mut other = c.other();
+    other.sign_up("taken").await;
+
+    // a session older than a minute is not fresh
+    let stale = |c: &Client| {
+        c.state.db.conn().execute("UPDATE sessions SET created_at = 0 WHERE token = ?1", [c.token.clone().unwrap()]).unwrap();
+    };
+    stale(&c);
+    let (s, body) = c.call("PATCH", "/users/name", Some(json!({"name": "renamed"}))).await;
+    assert_eq!(s, 401, "{body}");
+    assert_eq!(body["message"], "Unauthorized\nStack: This endpoint requires a fresh token");
+    let (s, _) = c.call("POST", "/auth/reauthenticate", Some(json!({"password": "Wrong123!"}))).await;
+    assert_eq!(s, 401);
+    let (s, _) = c.call("POST", "/auth/reauthenticate", Some(json!({"password": "Banana12!"}))).await;
+    assert_eq!(s, 200);
+
+    // name: taken, same, then changed once every 30 days
+    let (s, _) = c.call("PATCH", "/users/name", Some(json!({"name": "TAKEN"}))).await;
+    assert_eq!(s, 409);
+    let (s, _) = c.call("PATCH", "/users/name", Some(json!({"name": "settings"}))).await;
+    assert_eq!(s, 400);
+    let (s, body) = c.call("PATCH", "/users/name", Some(json!({"name": "renamed"}))).await;
+    assert_eq!(s, 200, "{body}");
+    let (s, body) = c.call("PATCH", "/users/name", Some(json!({"name": "again"}))).await;
+    assert_eq!((s.as_u16(), body["message"].as_str()), (409, Some("You can change your name once every 30 days")));
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["name"], "renamed");
+
+    // streak hour offset: validated, then only once
+    let (s, _) = c.call("POST", "/users/setStreakHourOffset", Some(json!({"hourOffset": 1.25}))).await;
+    assert_eq!(s, 422);
+    let (s, _) = c.call("POST", "/users/setStreakHourOffset", Some(json!({"hourOffset": -2.5}))).await;
+    assert_eq!(s, 200);
+    let (s, _) = c.call("POST", "/users/setStreakHourOffset", Some(json!({"hourOffset": 3}))).await;
+    assert_eq!(s, 403);
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["streak"]["hourOffset"], -2.5);
+
+    // a PB, then clear PBs and opt out
+    let (s, body) = c.call("POST", "/results", Some(json!({"result": result(&uid, 100.0)}))).await;
+    assert_eq!(s, 200, "{body}");
+    let (s, _) = c.call("DELETE", "/users/personalBests", None).await;
+    assert_eq!(s, 200);
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["personalBests"]["time"], json!({}));
+    let (s, _) = c.call("POST", "/users/optOutOfLeaderboards", None).await;
+    assert_eq!(s, 200);
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["lbOptOut"], true);
+
+    // ape keys: created disabled, enabled, then used on endpoints that take them
+    let (s, body) = c.call("POST", "/ape-keys", Some(json!({"name": "my_key", "enabled": false}))).await;
+    assert_eq!(s, 200, "{body}");
+    let key = body["data"]["apeKey"].as_str().unwrap().to_string();
+    let key_id = body["data"]["apeKeyId"].as_str().unwrap().to_string();
+    let mut ape = c.other();
+    let with_key = |ape: &Client, path: &'static str, key: String| {
+        let app = ape.app.clone();
+        async move {
+            let req = Request::builder().uri(path).header("authorization", format!("ApeKey {key}")).body(Body::empty()).unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            res.status().as_u16()
+        }
+    };
+    assert_eq!(with_key(&ape, "/results", key.clone()).await, 471, "inactive");
+    let (s, _) = c.call("PATCH", &format!("/ape-keys/{key_id}"), Some(json!({"enabled": true}))).await;
+    assert_eq!(s, 200);
+    assert_eq!(with_key(&ape, "/results", key.clone()).await, 200);
+    assert_eq!(with_key(&ape, "/users", key.clone()).await, 401, "getUser does not accept ape keys");
+    assert_eq!(with_key(&ape, "/results", "bm9wZQ".into()).await, 400, "no dot");
+    let (_, keys) = c.call("GET", "/ape-keys", None).await;
+    assert!(keys["data"][&key_id]["lastUsedOn"].as_i64().unwrap() > 0);
+    ape.token = None;
+
+    // email and password; a new password ends every session
+    let (s, _) = c.call("PATCH", "/users/email", Some(json!({"newEmail": "taken@example.com", "previousEmail": "settings@example.com"}))).await;
+    assert_eq!(s, 409);
+    let (s, _) = c.call("PATCH", "/users/email", Some(json!({"newEmail": "New@Example.com", "previousEmail": "settings@example.com"}))).await;
+    assert_eq!(s, 200);
+    let (s, _) = c.call("PATCH", "/users/password", Some(json!({"newPassword": "Coconut34!"}))).await;
+    assert_eq!(s, 200);
+    let (s, _) = c.call("GET", "/users", None).await;
+    assert_eq!(s, 401);
+    let (s, body) = c.call("POST", "/auth/signin", Some(json!({"email": "new@example.com", "password": "Coconut34!"}))).await;
+    assert_eq!(s, 200, "{body}");
+    c.token = body["data"]["token"].as_str().map(String::from);
+
+    // reset keeps the account but drops its data
+    let (s, _) = c.call("PATCH", "/users/reset", None).await;
+    assert_eq!(s, 200);
+    let (_, user) = c.call("GET", "/users", None).await;
+    assert_eq!(user["data"]["name"], "renamed");
+    assert!(user["data"].get("lbOptOut").is_none());
+    let (_, results) = c.call("GET", "/results", None).await;
+    assert_eq!(results["data"], json!([]));
+    let (_, keys) = c.call("GET", "/ape-keys", None).await;
+    assert_eq!(keys["data"], json!({}));
+
+    // revoke all tokens, then delete
+    let (s, _) = c.call("POST", "/users/revokeAllTokens", None).await;
+    assert_eq!(s, 200);
+    let (s, _) = c.call("GET", "/users", None).await;
+    assert_eq!(s, 401);
+    let (_, body) = c.call("POST", "/auth/signin", Some(json!({"email": "new@example.com", "password": "Coconut34!"}))).await;
+    c.token = body["data"]["token"].as_str().map(String::from);
+    let (s, _) = c.call("DELETE", "/users", None).await;
+    assert_eq!(s, 200);
+    let (s, _) = c.call("POST", "/auth/signin", Some(json!({"email": "new@example.com", "password": "Coconut34!"}))).await;
+    assert_eq!(s, 401);
+}

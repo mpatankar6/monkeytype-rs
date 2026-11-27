@@ -30,14 +30,14 @@ pub struct SignIn {
     password: String,
 }
 
-fn hash_password(password: &str) -> Result<String, ApiError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, ApiError> {
     Argon2::default().hash_password(password.as_bytes()).map(|h| h.to_string()).map_err(|e| {
         eprintln!("password hashing failed: {e}");
         ApiError::new(500, "Internal server error")
     })
 }
 
-fn verify_password(password: &str, hash: &str) -> bool {
+pub(crate) fn verify_password(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
 
@@ -113,4 +113,23 @@ pub async fn sign_in(State(state): State<Arc<AppState>>, Body(body): Body<SignIn
 pub async fn sign_out(State(state): State<Arc<AppState>>, auth: Auth) -> ApiResult {
     state.db.conn().execute("DELETE FROM sessions WHERE token = ?1", params![auth.token])?;
     Result::Ok(Ok("Signed out", serde_json::Value::Null))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reauthenticate {
+    password: String,
+}
+
+/// `POST /auth/reauthenticate`: Firebase's `reauthenticateWithCredential`.
+/// Checks the password and refreshes this session, so endpoints that
+/// require a fresh token accept it for the next minute.
+pub async fn reauthenticate(State(state): State<Arc<AppState>>, auth: Auth, Body(body): Body<Reauthenticate>) -> ApiResult {
+    let row = crate::db::user_by_uid(&state.db.conn(), &auth.uid)?;
+    let ok = row.as_ref().is_some_and(|r| verify_password(&body.password, &r.password_hash));
+    if !ok {
+        return Err(ApiError::new(401, "Incorrect password"));
+    }
+    state.db.conn().execute("UPDATE sessions SET created_at = ?2 WHERE token = ?1", params![auth.token, now_ms() as i64])?;
+    Result::Ok(Ok("Reauthenticated", serde_json::Value::Null))
 }

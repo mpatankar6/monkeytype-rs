@@ -2555,10 +2555,12 @@ button[aria-label][data-balloon-pos] { overflow: visible; }
 
 /* EditResultTagsModal.tsx: modalClass="max-w-xl" */
 .modal.animatedModal.maxWXl { max-width: 36rem; }
+.modal.animatedModal.max-w-lg { max-width: 32rem; }
 
 /* EditProfileModal.tsx: modalClass="max-w-[600px]" */
 .modal.animatedModal.maxW600 { max-width: 600px; }
-.pageLeaderboards, .pageProfile, .pageProfileSearch { grid-row: 1 / -1; width: 100%; }
+.pageLeaderboards, .pageProfile, .pageProfileSearch, .pageAccountSettings { grid-row: 1 / -1; width: 100%; }
 /* Tailwind preflight, for the pages built with upstream's Tailwind classes */
-.pageLeaderboards h2, .pageProfile h2, .pageProfileSearch h2 { margin: 0; }
+.pageLeaderboards h2, .pageProfile h2, .pageProfileSearch h2, #ViewApeKeyModal h2 { margin: 0; }
+.pageAccountSettings h3, .pageAccountSettings p, #ViewApeKeyModal p, #StreakHourOffsetModal p { margin: 0; }
 a[data-ui-element="button"] { text-decoration: none; }

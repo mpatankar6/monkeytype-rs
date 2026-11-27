@@ -263,6 +263,28 @@ pub async fn sign_up(name: String, email: String, password: String) -> Result<()
     Ok(())
 }
 
+/// `reauthenticate({password})`: the failure's level ("notice" or "error")
+/// and message.
+pub async fn reauthenticate(password: &str) -> Result<(), (&'static str, String)> {
+    if !is_authenticated() {
+        return Err(("error", "User is not signed in".into()));
+    }
+    let (status, body) = call("POST", "/auth/reauthenticate", Some(&json!({ "password": password }))).await;
+    match status {
+        200 => Ok(()),
+        401 => Err(("notice", "Incorrect password".into())),
+        _ => Err(("error", format!("Failed to reauthenticate: {}", message(&body)))),
+    }
+}
+
+/// `reloadAfter(seconds)`.
+pub fn reload_after(seconds: u32) {
+    let cb = wasm_bindgen::closure::Closure::once_into_js(|| {
+        let _ = window().location().reload();
+    });
+    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), seconds as i32 * 1000);
+}
+
 /// `signOut()`.
 pub fn sign_out() {
     let Some(account) = get() else { return };
@@ -274,7 +296,7 @@ pub fn sign_out() {
         clear_token();
         signed_out(account);
         // the account pages need a user: their route guard sends you to /login
-        if crate::controller::current_page() == Page::Account {
+        if matches!(crate::controller::current_page(), Page::Account | Page::AccountSettings) {
             crate::controller::show_page(Page::Login);
         }
     });
@@ -566,11 +588,10 @@ pub fn NavAccount() -> impl IntoView {
                     <div class="menu" data-ui-element="accountMenu">
                         {menu_button("User stats", "fa-chart-line", || crate::controller::show_page(Page::Account))}
                         {menu_button("Public profile", "fa-globe-americas", || {
-                            if let Some(ui) = self::ui() { ui.notify("Public profiles are not ported yet".into()) }
+                            let name = get().and_then(|a| a.user.with_untracked(|u| u.as_ref().and_then(|u| u["name"].as_str().map(String::from))));
+                            if let Some(name) = name { crate::profile::show(&name) }
                         })}
-                        {menu_button("Account settings", "fa-cog", || {
-                            if let Some(ui) = self::ui() { ui.notify("Account settings are not ported yet".into()) }
-                        })}
+                        {menu_button("Account settings", "fa-cog", || crate::controller::show_page(Page::AccountSettings))}
                         {menu_button("Sign out", "fa-sign-out-alt", sign_out)}
                     </div>
                 </div>
@@ -611,7 +632,7 @@ impl Field {
 }
 
 /// `FieldIndicator.tsx`.
-fn field_indicator(f: Field) -> impl IntoView {
+pub(crate) fn field_indicator(f: Field) -> impl IntoView {
     view! {
         <div class="fieldIndicator">
             {move || {
@@ -692,7 +713,7 @@ pub(crate) fn input_field(
 }
 
 /// `UserNameSchema` messages, in zod's order.
-fn name_errors(name: &str) -> Vec<String> {
+pub(crate) fn name_errors(name: &str) -> Vec<String> {
     let mut e = Vec::new();
     let len = name.encode_utf16().count();
     if len < 1 {
@@ -711,7 +732,7 @@ fn name_errors(name: &str) -> Vec<String> {
 }
 
 /// zod's `.email()`.
-fn email_valid(email: &str) -> bool {
+pub(crate) fn email_valid(email: &str) -> bool {
     if email.starts_with('.') || email.contains("..") {
         return false;
     }
@@ -729,7 +750,7 @@ fn email_valid(email: &str) -> bool {
 }
 
 /// `NewPasswordSchema` messages.
-fn password_errors(p: &str) -> Vec<String> {
+pub(crate) fn password_errors(p: &str) -> Vec<String> {
     let mut e = Vec::new();
     let len = p.encode_utf16().count();
     if len < 8 {

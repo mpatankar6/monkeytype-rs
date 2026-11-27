@@ -29,8 +29,8 @@
     "endpointsEnabled": false
   },
   "apeKeys": {
-    "endpointsEnabled": false,
-    "acceptKeys": false,
+    "endpointsEnabled": true,
+    "acceptKeys": true,
     "maxKeysPerUser": 2,
     "apeKeyBytes": 24,
     "apeKeySaltRounds": 5

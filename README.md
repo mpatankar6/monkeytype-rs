@@ -58,7 +58,8 @@ cargo run --release -p server -- --dist dist --db monkeytype.db --port 8080 --ho
 | `crates/web/src/tags.rs` | Tags and presets: the settings sections, the result screen's tags, their modals and command line lists. |
 | `crates/web/src/leaderboards.rs` | The leaderboards page: all-time, daily and weekly XP. |
 | `crates/web/src/profile.rs` | Public profiles, the profile lookup, the profile card shared with the account page, and profile editing. |
-| `crates/server` | The backend: auth, `/users`, `/results`, `/configs`, `/presets`, `/leaderboards`, `/configuration`, with upstream's result checks, personal bests, tag PBs, XP and streaks. |
+| `crates/web/src/account_settings.rs` | The account settings page (account, authentication, blocked users, ape keys, danger zone) and its modals. |
+| `crates/server` | The backend: auth, `/users`, `/results`, `/configs`, `/presets`, `/ape-keys`, `/leaderboards`, `/configuration`, with upstream's result checks, personal bests, tag PBs, XP and streaks, fresh-token checks and Ape key authentication. |
 | `crates/engine/src/object_hash.rs`, `xp.rs` | The result signature (the `object-hash` package) and XP and levels, shared by client and server. |
 | `tools/tailwind` | Copies the Tailwind rules the ported pages use from monkeytype.com's stylesheet into `web/static/tailwind.css`. |
 | `crates/web/src/keymap.rs`, `slim_select.rs`, `about.rs` | Keymap, SlimSelect dropdown, about page. |
@@ -108,7 +109,7 @@ Ported:
   bests and the result crown, XP and streaks, test activity, retrying a failed save, and syncing
   your config to your account.
 - **Account page:** profile card with level and typing stats, personal best cards, activity
-  calendar, filters (date, advanced filters, current settings), history chart with averages and
+  calendar, filters (date, advanced filters, current settings, saved filter presets), history chart with averages and
   the speed trend, histogram, daily activity chart, all-time and last 10 stats, CSV export, and
   the sortable results table.
 - **Tags:** creating, renaming, clearing PBs and deleting tags, activating them (settings,
@@ -124,11 +125,15 @@ Ported:
 - **Profiles:** public profiles (`/profile/:name`) with bio, keyboard, socials, leaderboard
   positions, personal bests and the activity calendar, the profile lookup, and editing your
   profile.
+- **Account settings:** updating your name, email and password, the streak hour offset, opting
+  out of leaderboards, resetting personal bests, revoking all tokens, resetting and deleting the
+  account (each behind a password check, like upstream's reauthentication), and Ape keys
+  (generate, enable, rename, delete; endpoints that accept them take `Authorization: ApeKey ...`).
 
 Not yet ported:
 
-- Account settings, custom themes, the account page's filter presets (the server endpoints are
-  ported), friends, the inbox, badges, reporting users, ape keys, the header XP bar animation,
+- Custom themes, friends (so the blocked users list is always empty), the inbox, badges,
+  reporting users, Discord linking, the header XP bar animation,
   the personal bests table and result graph modals, and the about page's live stats.
 - Daily leaderboard XP rewards (they arrive through the inbox).
 - Google and GitHub sign in, email verification, password reset emails and the sign-up captcha.

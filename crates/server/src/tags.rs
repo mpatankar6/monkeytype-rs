@@ -38,7 +38,7 @@ fn find_tag(user: &Value, id: &str) -> Result<usize, ApiError> {
 }
 
 /// `GET /users/tags`.
-pub async fn get(State(state): State<Arc<AppState>>, auth: Auth) -> ApiResult {
+pub async fn get(State(state): State<Arc<AppState>>, auth: crate::api::ApeAuth) -> ApiResult {
     let user = load(&state, &auth.uid)?;
     Result::Ok(Ok("Tags retrieved", if user["tags"].is_array() { user["tags"].clone() } else { json!([]) }))
 }

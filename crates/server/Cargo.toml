@@ -8,6 +8,7 @@ description = "Monkeytype's backend API (users, results, configs), ported to Rus
 [dependencies]
 argon2 = "0.6.0"
 axum = "0.8.9"
+base64 = "0.23.1"
 engine = { path = "../engine" }
 getrandom = "0.4.3"
 regex = "1.13.2"
