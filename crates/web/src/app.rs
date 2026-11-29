@@ -19,10 +19,22 @@ fn document() -> web_sys::Document {
     web_sys::window().and_then(|w| w.document()).expect("document")
 }
 
+/// `convertRemToPixels`.
+fn rem_to_px(rem: f64) -> f64 {
+    let size = document()
+        .document_element()
+        .and_then(|e| window().get_computed_style(&e).ok().flatten())
+        .and_then(|s| s.get_property_value("font-size").ok())
+        .and_then(|s| s.trim_end_matches("px").parse::<f64>().ok())
+        .unwrap_or(16.0);
+    rem * size
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let ui = Ui::new();
     provide_context(ui);
+    crate::loading_page::init();
     let account = crate::account::Account::new();
     account.register(ui);
     provide_context(account);
@@ -31,13 +43,41 @@ pub fn App() -> impl IntoView {
     crate::account_settings::init();
     crate::version_history::init();
     crate::alerts::init();
+    crate::banners::init();
+    crate::the_rest::init();
+    crate::quotes_ui::init();
+    crate::challenges::init(ui);
+    crate::xp_bar::init();
+    // boot.ts: the offline banner (the merch banner is left out of this remake)
+    crate::banners::init_connection();
 
     crate::theme::init(ui);
+    crate::tts::init(ui);
     // Funbox.tsx: body classes and funbox stylesheets
     Effect::new(move |_| {
         let funbox = ui.config.with(|c| c.funbox.clone());
+        let screenshotting = ui.screenshotting.get();
         let Some(body) = document().body() else { return };
-        let classes: Vec<String> = engine::funbox::effects::body_classes(&funbox, &funbox, false);
+        let classes: Vec<String> = engine::funbox::effects::body_classes(&funbox, &funbox, screenshotting);
+        // crt mode: its stylesheet and the scanline, on every page
+        let crt = funbox.iter().any(|f| f == "crt") && !screenshotting;
+        for id in ["globalFunBoxTheme", "scanline"] {
+            if let Some(el) = document().get_element_by_id(id) {
+                el.remove();
+            }
+        }
+        if crt {
+            if let (Some(head), Ok(link)) = (document().head(), document().create_element("link")) {
+                let _ = link.set_attribute("rel", "stylesheet");
+                link.set_id("globalFunBoxTheme");
+                let _ = link.set_attribute("href", "funbox/crt.css");
+                let _ = head.append_child(&link);
+            }
+            if let Ok(line) = document().create_element("div") {
+                line.set_id("scanline");
+                let _ = body.append_child(&line);
+            }
+        }
         let keep: Vec<String> = body.class_name().split_whitespace()
             .filter(|c| !c.starts_with("fb-") && *c != "ignore-reduced-motion" && *c != "crtmode")
             .map(String::from).collect();
@@ -110,7 +150,18 @@ pub fn App() -> impl IntoView {
     let _ = set_timeout(move || controller::boot(ui), std::time::Duration::ZERO);
 
     // typing anywhere focuses the test; resizes re-lay out the words
+    let konami = std::cell::RefCell::new(engine::hotkeys::Sequence::new(&engine::hotkeys::KONAMI));
     let _ = window_event_listener(ev::keydown, move |e: web_sys::KeyboardEvent| {
+        // konami.ts; like tanstack, keys typed into inputs don't count
+        let typing = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()).is_some_and(|el| {
+            matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT") || el.is_content_editable()
+        });
+        if !typing {
+            let modified = e.ctrl_key() || e.alt_key() || e.meta_key() || e.shift_key();
+            if konami.borrow_mut().feed(&e.key(), modified, e.repeat(), js_sys::Date::now()) {
+                let _ = window().open_with_url_and_target("https://keymash.io/", "_blank");
+            }
+        }
         let target_is_input = e
             .target()
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
@@ -118,7 +169,7 @@ pub fn App() -> impl IntoView {
         if !target_is_input && ui.page.get_untracked() == Page::Test && e.key().chars().count() == 1 {
             focus_input();
         }
-        if !target_is_input && e.key() == "Tab" {
+        if !target_is_input && e.key() == "Tab" && controller::hotkey_action(&e).is_none() {
             if let Some(b) = document().get_element_by_id("restartTestButton") {
                 e.prevent_default();
                 let _ = b.dyn_into::<web_sys::HtmlElement>().map(|b| b.focus());
@@ -126,12 +177,33 @@ pub fn App() -> impl IntoView {
         }
     });
     let _ = window_event_listener(ev::resize, move |_| controller::relayout());
+    // states/modifiers.ts: isCapsLockOn()
+    let caps = move |e: web_sys::KeyboardEvent| {
+        let on = e.get_modifier_state("CapsLock");
+        if ui.caps_lock.get_untracked() != on {
+            ui.caps_lock.set(on);
+        }
+    };
+    let _ = window_event_listener(ev::keydown, caps);
+    let _ = window_event_listener(ev::keyup, caps);
+    // FocusModeExit: leave focus mode when the mouse moves more than 3px
+    let _ = window_event_listener(ev::mousemove, move |e: web_sys::MouseEvent| {
+        if ui.focus_mode.get_untracked() && (e.movement_x().abs() > 3 || e.movement_y().abs() > 3) {
+            ui.set_focus_mode(false);
+        }
+    });
     let _ = window_event_listener(ev::popstate, move |_| controller::on_popstate());
     Effect::new(move |_| controller::sync_url(ui.page.get()));
 
     // command line: esc (unless esc is quick restart) or ctrl/cmd + shift + p
     let cl = CommandLineState::new();
     provide_context(cl);
+    // opening the command line leaves focus mode
+    Effect::new(move |_| {
+        if cl.open.get() {
+            ui.set_focus_mode(false);
+        }
+    });
     provide_context(CommandLineOpener(std::sync::Arc::new(move |key: &str| cl.show_subgroup(ui, key))));
     // states/test.ts keymapLayoutObject: fetch the keymap's layout
     Effect::new(move |_| {
@@ -161,21 +233,20 @@ pub fn App() -> impl IntoView {
     let simple_modal = crate::simple_modal::SimpleModalState(RwSignal::new(None));
     crate::simple_modal::register(simple_modal);
     provide_context(simple_modal);
+    // input/hotkeys: quick restart, and the command line on esc (tab when
+    // esc restarts) or ctrl/cmd + shift + p
     let _ = window_event_listener(ev::keydown, move |e: web_sys::KeyboardEvent| {
-        let quick_restart_esc = ui.config.with_untracked(|c| c.quick_restart == engine::config::QuickRestart::Esc);
-        let open_combo = (e.key() == "Escape" && !quick_restart_esc)
-            || ((e.ctrl_key() || e.meta_key()) && e.shift_key() && e.key().eq_ignore_ascii_case("p"));
-        if open_combo && !cl.open.get_untracked() {
-            e.prevent_default();
+        if controller::on_hotkey(&e) && !cl.open.get_untracked() {
             cl.show();
         }
     });
 
     view! {
-        <div id="app" class="content-grid">
+        <crate::banners::Banners/>
+        <div id="app" class="content-grid" style:padding-top=move || format!("{}px", crate::banners::offset_top() + rem_to_px(2.0))>
             <Header/>
             <main class="pageTest">
-                {move || match ui.page.get() {
+                {move || if crate::loading_page::covering() { view! { <crate::loading_page::LoadingPage/> }.into_any() } else { match ui.page.get() {
                     Page::Test => view! { <TestPage/> }.into_any(),
                     Page::Result => view! { <ResultPage/> }.into_any(),
                     Page::Settings => view! { <crate::settings::SettingsPage/> }.into_any(),
@@ -187,7 +258,7 @@ pub fn App() -> impl IntoView {
                     Page::ProfileSearch => view! { <crate::profile::ProfileSearchPage/> }.into_any(),
                     Page::AccountSettings => view! { <crate::account_settings::AccountSettingsPage/> }.into_any(),
                     Page::Friends => view! { <crate::friends::FriendsPage/> }.into_any(),
-                }}
+                }}}
             </main>
             <Footer/>
             <Notifications/>
@@ -196,6 +267,14 @@ pub fn App() -> impl IntoView {
             <CustomBackground/>
             <crate::simple_modal::SimpleModal/>
             <crate::modals::Modals/>
+            <crate::the_rest::TheRestModal/>
+            <crate::quotes_ui::QuoteRateModal/>
+            <crate::quotes_ui::QuoteReportModal/>
+            <crate::quotes_ui::QuoteSubmitModal/>
+            <crate::quotes_ui::QuoteApproveModal/>
+            <crate::overlays::Overlays/>
+            <crate::overlays::LoaderBar/>
+            <crate::last_result::LastSignedOutResultModal/>
             <crate::tags::TagModals/>
             <crate::account_settings::AccountSettingsModals/>
             <crate::version_history::VersionHistoryModal/>
@@ -243,7 +322,7 @@ fn ScrollToTop() -> impl IntoView {
 fn Header() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
     view! {
-        <header id="header" class:focus=move || ui.test_active.get()>
+        <header id="header" class:focus=move || ui.focus_mode.get()>
             <button class="logo" aria-label="Monkeytype Home" on:click=move |_| controller::show_test()>
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-680 -1030 300 180" class="logoIcon"><g>
                     <path d="M -430 -910 L -430 -910 C -424.481 -910 -420 -905.519 -420 -900 L -420 -900 C -420 -894.481 -424.481 -890 -430 -890 L -430 -890 C -435.519 -890 -440 -894.481 -440 -900 L -440 -900 C -440 -905.519 -435.519 -910 -430 -910 Z"></path>
@@ -295,7 +374,7 @@ fn TcButton(
         <button type="button"
             class=class
             class:active=move || active.get()
-            disabled=move || disabled.get() || ui.test_active.get() || ui.page.get() == Page::Result
+            disabled=move || disabled.get() || ui.focus_mode.get() || ui.page.get() == Page::Result
             on:click=move |_| on_click()
         >
             {icon.map(|i| view! { <i class=format!("{i} fas fa-fw")></i> })}
@@ -310,7 +389,7 @@ fn TestConfigBar() -> impl IntoView {
     let cfg = ui.config;
     let mode = move || cfg.with(|c| c.mode);
     // isFocusMode() || isTestFinished(): faded out, but still taking space
-    let faded = move || ui.test_active.get() || ui.page.get() == Page::Result;
+    let faded = move || ui.focus_mode.get() || ui.page.get() == Page::Result;
 
     let set_mode = |m: Mode| controller::set_config(move |c: &mut Config| c.set_with_overrides("mode", |c| c.mode = m));
     let custom_open = use_context::<CustomTextOpen>().unwrap();
@@ -427,13 +506,47 @@ fn TestModesNotice() -> impl IntoView {
     let s = |f: fn(&Config) -> bool| Signal::derive(move || cfg.with(f));
     let t = |f: fn(&Config) -> String| Signal::derive(move || cfg.with(f));
     let speed = move |wpm: f64| format!("{} {}", fmt().typing_speed(Some(wpm), Some(false)), unit());
+    let signed_in = move || crate::account::get().is_some_and(|a| a.user.with(Option::is_some));
+    // the average notice reads the results (useUserAverage10LiveQuery downloads them)
+    Effect::new(move |_| {
+        if signed_in() && cfg.with(|c| c.show_average != ShowAverage::Off) && crate::account::get().is_some_and(|a| a.results.with(Option::is_none)) {
+            crate::account_page::ensure_results_loaded();
+        }
+    });
+    let hotkey_state = move || engine::hotkeys::HotkeyState {
+        quick_restart: cfg.with(|c| c.quick_restart),
+        on_test_page: true,
+        words_have_tab: ui.test_notice.with(|t| t.words_have_tab),
+        words_have_newline: ui.test_notice.with(|t| t.words_have_newline),
+        funbox_58008: cfg.with(|c| c.funbox.iter().any(|f| f == "58008")),
+        long_test: false,
+    };
+    let quick_restart_kbd = move || engine::hotkeys::quick_restart_hotkey(&hotkey_state()).map(|h| h.display()).unwrap_or_default();
     view! {
-        <div class="testModesNotice" class:faded=move || ui.test_active.get()>
+        <div class="testModesNotice" class:faded=move || ui.focus_mode.get()>
+            {notice(Signal::derive(move || ui.test_notice.with(|t| t.repeated) && cfg.with(|c| c.mode != Mode::Quote)), Some("fa-sync-alt"), "text-error",
+                t(|_| "repeated".into()), None)}
+            {notice(s(|c| !c.result_saving), Some("fa-save"), "text-error", t(|_| "saving disabled".into()), Some("resultSaving"))}
+            <Show when=move || ui.test_notice.with(|t| t.words_have_tab) && cfg.with(|c| c.quick_restart == QuickRestart::Esc)>
+                <div class="notice divNotice"><kbd>{move || engine::hotkeys::commandline_hotkey(&hotkey_state()).display()}</kbd>" to open commandline"</div>
+            </Show>
+            <Show when=move || ui.test_notice.with(|t| t.words_have_tab) && cfg.with(|c| matches!(c.quick_restart, QuickRestart::Tab | QuickRestart::Esc))>
+                <div class="notice divNotice"><kbd>{move || quick_restart_kbd()}</kbd>" to restart"</div>
+            </Show>
+            <Show when=move || cfg.with(|c| c.quick_restart == QuickRestart::Enter && c.funbox.iter().any(|f| f == "58008")) || (ui.test_notice.with(|t| t.words_have_newline) && cfg.with(|c| c.quick_restart == QuickRestart::Enter))>
+                <div class="notice divNotice"><kbd>{move || quick_restart_kbd()}</kbd>" to restart"</div>
+            </Show>
+            <Show when=move || cfg.with(|c| c.mode == Mode::Custom) && ui.custom_text_indicator.with(|i| i.as_ref().is_some_and(|(_, long)| *long))>
+                <div class="notice divNotice">
+                    <i class="fa-book fas"></i>
+                    {move || ui.custom_text_indicator.with(|i| i.as_ref().map(|(n, _)| n.clone()).unwrap_or_default())}
+                    " ("<kbd>"shift + enter"</kbd>" to save progress)"
+                </div>
+            </Show>
+            {notice(Signal::derive(|| crate::challenges::loaded_display().is_some()), Some("fa-award"), "",
+                Signal::derive(|| crate::challenges::loaded_display().unwrap_or_default()), Some("loadChallenge"))}
             <Show when=move || cfg.with(|c| c.mode == Mode::Zen)>
                 <div class="notice divNotice"><kbd>"shift + enter"</kbd>" to finish zen"</div>
-            </Show>
-            <Show when=move || cfg.with(|c| c.quick_restart == QuickRestart::Enter && c.funbox.iter().any(|f| f == "58008"))>
-                <div class="notice divNotice"><kbd>"enter"</kbd>" to restart"</div>
             </Show>
             {notice(s(|c| c.mode != Mode::Zen && !c.funbox.iter().any(|f| f == "polyglot")), Some("fa-globe-americas"), "",
                 t(|c| {
@@ -446,17 +559,45 @@ fn TestModesNotice() -> impl IntoView {
             {notice(s(|c| c.difficulty == Difficulty::Master), Some("fa-star"), "", t(|_| "master".into()), Some("difficulty"))}
             {notice(s(|c| c.blind_mode), Some("fa-eye-slash"), "", t(|_| "blind".into()), Some("blindMode"))}
             {notice(s(|c| c.lazy_mode), Some("fa-couch"), "", t(|_| "lazy".into()), Some("lazyMode"))}
-            {notice(s(|c| c.pace_caret != PaceCaret::Off), Some("fa-tachometer-alt"), "",
+            {notice(Signal::derive(move || cfg.with(|c| c.pace_caret != PaceCaret::Off) || (cfg.with(|c| c.repeated_pace) && ui.test_notice.with(|t| t.pace_repeat))),
+                Some("fa-tachometer-alt"), "",
                 Signal::derive(move || {
-                    let (kind, custom) = cfg.with(|c| (c.pace_caret, c.pace_caret_custom_speed));
+                    let kind = cfg.with(|c| c.pace_caret);
                     let label = match kind { PaceCaret::Off => "custom".to_string(), PaceCaret::TagPb => "tag pb".to_string(), k => k.as_str().to_string() };
-                    let wpm = if kind == PaceCaret::Custom { custom } else { 0.0 };
-                    format!("{label} pace {}", speed(wpm))
+                    format!("{label} pace {}", speed(ui.test_notice.with(|t| t.pace_wpm).unwrap_or(0.0)))
                 }), Some("paceCaret"))}
+            {notice(Signal::derive(move || signed_in() && cfg.with(|c| c.show_average != ShowAverage::Off)), Some("fa-chart-bar"), "",
+                Signal::derive(move || {
+                    let mode2 = ui.test_notice.with(|t| t.mode2.clone());
+                    let config = cfg.get();
+                    let Some(Some(avg)) = crate::account_page::with_settings_results(&config, &mode2, engine::results_query::average10) else {
+                        return "no average".to_string();
+                    };
+                    let f = fmt();
+                    let mut parts = Vec::new();
+                    if matches!(config.show_average, ShowAverage::Both | ShowAverage::Speed) {
+                        parts.push(format!("{} {}", f.typing_speed(Some(avg.wpm), None), unit()));
+                    }
+                    if matches!(config.show_average, ShowAverage::Both | ShowAverage::Acc) {
+                        parts.push(format!("{} acc", f.accuracy(Some(avg.acc), None)));
+                    }
+                    parts.join(" ")
+                }), Some("showAverage"))}
+            {notice(Signal::derive(move || signed_in() && cfg.with(|c| c.show_pb)), Some("fa-crown"), "",
+                Signal::derive(move || {
+                    let mode2 = ui.test_notice.with(|t| t.mode2.clone());
+                    match cfg.with(|c| crate::account::local_pb_for(c, &mode2)) {
+                        None => "no pb".to_string(),
+                        Some((wpm, acc)) => {
+                            let f = fmt();
+                            format!("{} {} {} acc", f.typing_speed(Some(wpm), Some(true)), unit(), f.accuracy(Some(acc), None))
+                        }
+                    }
+                }), Some("showPb"))}
             {notice(s(|c| c.min_wpm != MinWpm::Off), Some("fa-bomb"), "",
                 Signal::derive(move || format!("min {}", speed(cfg.with(|c| c.min_wpm_custom_speed)))), Some("minWpm"))}
             {notice(s(|c| c.min_acc != MinAcc::Off), Some("fa-bomb"), "",
-                Signal::derive(move || format!("min {} acc", fmt().accuracy(Some(cfg.with(|c| c.min_acc_custom)), Some(false)).trim_end_matches('%'))), Some("minAcc"))}
+                Signal::derive(move || format!("min {} acc", fmt().accuracy(Some(cfg.with(|c| c.min_acc_custom)), Some(false)))), Some("minAcc"))}
             {notice(s(|c| c.min_burst != MinBurst::Off), Some("fa-bomb"), "",
                 Signal::derive(move || {
                     let flex = cfg.with(|c| c.min_burst == MinBurst::Flex);
@@ -492,11 +633,32 @@ fn TestPage() -> impl IntoView {
         <div class="full-width testConfigRow">
             <TestConfigBar/>
         </div>
-        <div id="typingTest">
+        <Show when=move || ui.test_init_failed.with(Option::is_some)>
+            // TestInitFailed.tsx
+            <div id="testInitFailed" class="content-grid mt-8 text-center text-base">
+                <div class="max-w-[800px] justify-self-center [grid-area:content]">
+                    <div>"Test initialization failed. Please try different settings or refreshing the page. If the problem persists, please contact support."</div>
+                    {move || ui.test_init_failed.get().filter(|e| !e.is_empty()).map(|e| view! { <div class="mt-8">{e}</div> })}
+                    <button type="button" class=crate::account_page::button_class(crate::account_page::Variant::Button, true, false, "mt-8 px-8 py-4")
+                        on:click=move |_| controller::restart(Default::default())>
+                        <i class="fas fa-redo-alt fa-fw"></i>"Restart"
+                    </button>
+                </div>
+            </div>
+        </Show>
+        <div id="typingTest" class:hidden=move || ui.test_init_failed.with(Option::is_some)>
+            <CapsWarning/>
+            <MemoryFunboxTimer/>
+            <FunboxTimer
+                id="layoutfluidTimer"
+                visible=Signal::derive(move || ui.layoutfluid_timer.with(|t| t.1))
+                text=Signal::derive(move || ui.layoutfluid_timer.with(|t| t.0.clone()))
+            />
             <TestModesNotice/>
             <LiveStats/>
             <div
                 id="wordsWrapper"
+                class:hidden=move || ui.words_wrapper_hidden.get()
                 class:tape=move || cfg.with(|c| c.tape_mode != engine::config::TapeMode::Off)
                 style:font-size=move || cfg.with(|c| format!("{}rem", c.font_size))
                 style:height=move || ui.wrapper_height.get().map(|h| format!("{h}px")).unwrap_or_default()
@@ -528,7 +690,7 @@ fn TestPage() -> impl IntoView {
                     class=move || {
                         let c = cfg.with(|c| (c.caret_style.as_str(), c.smooth_caret == engine::config::SmoothCaret::Off));
                         // blinking stops while typing (focus mode); hard blink when smooth caret is off
-                        let blink = if ui.test_active.get() { "" } else if c.1 { " flashHard" } else { " flashing" };
+                        let blink = if ui.focus_mode.get() { "" } else if c.1 { " flashHard" } else { " flashing" };
                         format!("{}{}", c.0, blink)
                     }
                     class:hidden=move || !ui.focused.get() || ui.caret.get().is_none()
@@ -550,12 +712,17 @@ fn TestPage() -> impl IntoView {
                     class:tape=move || cfg.with(|c| c.tape_mode != engine::config::TapeMode::Off)
                     style:margin-left=move || ui.tape_margin.get().map(|(m, _)| format!("{m}px")).unwrap_or_default()
                     style:transition=move || ui.tape_margin.get().map(|(_, d)| format!("margin-left {d}ms ease-in-out")).unwrap_or_default()
-                    class:blurred=move || !ui.focused.get()
+                    class:blurred=move || !ui.focused.get() && cfg.with(|c| c.show_out_of_focus_warning)
+                    class:hidden=move || ui.words_hidden.get()
                     class:noErrorBorder=move || cfg.with(|c| !c.custom_background.is_empty())
                     class:blind=move || cfg.with(|c| c.blind_mode)
                     class:flipped=move || cfg.with(|c| c.flip_test_colors)
                     class:colorfulMode=move || cfg.with(|c| c.colorful_mode)
                     class:hideExtraLetters=move || cfg.with(|c| c.hide_extra_letters)
+                    class:rightToLeftTest=move || ui.language_rtl.get()
+                    data-ui-rtl=move || ui.language_rtl.get().then_some("")
+                    class:joiningScript=move || ui.joining_script.get()
+                    data-ui-joining-script=move || ui.joining_script.get().then_some("")
                     class=move || cfg.with(|c| format!("highlight-{} typed-effect-{}", c.highlight_mode.as_str().replace('_', "-"), c.typed_effect.as_str()))
                 >
                     <For each=move || ui.words.get() key=|w| (w.index, w.html.clone(), w.typed, w.active, w.error) let:w>
@@ -564,22 +731,26 @@ fn TestPage() -> impl IntoView {
                             class:active=w.active
                             class:typed=w.typed
                             class:error=w.error
+                            class=("[unicode-bidi:bidi-override]", w.dir.is_some())
+                            dir=w.dir
                             data-wordindex=w.index.to_string()
                             inner_html=w.html.clone()
                         ></div>
                     </For>
                 </div>
-                <div id="outOfFocusWarning" class:hidden=move || ui.focused.get()>
+                <div id="outOfFocusWarning" class:hidden=move || ui.focused.get() || !cfg.with(|c| c.show_out_of_focus_warning)>
                     "Click here or press any key to focus"
                 </div>
             </div>
             <crate::keymap::Keymap/>
+            <crate::monkey::Monkey/>
+            <Premid/>
             <button
                 id="restartTestButton"
                 data-ui-element="restartTestButton"
                 class="textButton restart"
                 class:hidden=move || cfg.with(|c| c.quick_restart != engine::config::QuickRestart::Off)
-                class:faded=move || ui.test_active.get()
+                class:faded=move || ui.focus_mode.get()
                 aria-label="Restart Test"
                 tabindex="0"
                 on:click=move |_| controller::restart(Default::default())
@@ -726,6 +897,14 @@ fn ResultPage() -> impl IntoView {
             history_open.set(show);
         }
     });
+    // toggleResultWords() from the command line
+    Effect::new(move |prev: Option<u32>| {
+        let n = ui.history_toggle.get();
+        if prev.is_some_and(|p| p != n) {
+            history_open.update(|o| *o = !*o);
+        }
+        n
+    });
     let prefocus: NodeRef<leptos::html::Div> = NodeRef::new();
     // createKeyHold("Shift"): the screenshot button shows "download" while held
     let shift_held = RwSignal::new(false);
@@ -741,10 +920,10 @@ fn ResultPage() -> impl IntoView {
             let _ = el.focus();
         }
     });
-    let stat = |label: &'static str, value: String| view! {
+    let stat = |label: &'static str, value: String, balloon: Option<String>, brk: bool| view! {
         <div class="resultStat secondary">
             <div class="label">{label}</div>
-            <div class="value">{value}</div>
+            <div class="value" aria-label=balloon.clone() data-balloon-pos=balloon.is_some().then_some("up") data-balloon-break=brk.then_some("")>{value}</div>
         </div>
     };
     let button = |id: &'static str, label: &'static str, icon: &'static str, f: Box<dyn Fn()>| view! {
@@ -754,6 +933,9 @@ fn ResultPage() -> impl IntoView {
     };
     view! {
         <div id="result">
+            <Show when=crate::the_rest::glarses_mode>
+                <div class="col-span-full pb-8 text-center text-[2rem]"><i class="fas fa-check"></i></div>
+            </Show>
             {move || ui.result.get().map(|r| {
                 let history = StoredValue::new(r.history.clone());
                 let bursts = StoredValue::new(r.history_bursts.clone());
@@ -761,20 +943,20 @@ fn ResultPage() -> impl IntoView {
                 let heat = move || ui.config.with(|c| c.burst_heatmap).then(|| bursts.with_value(|b| Heatmap::build(b, unit()))).flatten();
                 view! {
                 <div id="resultScreenshotTarget">
-                    <div class="resultTop">
+                    <div class="resultTop" class:hidden=crate::the_rest::glarses_mode>
                         <div class="mainStats">
                             <div class="resultStat main">
                                 <div class="label wpmLabel"><div>{r.unit.clone()}</div><ResultCrown/></div>
-                                <div class="value">{r.wpm.clone()}</div>
+                                <div class="value" aria-label=r.balloons.wpm.clone() data-balloon-pos=r.balloons.wpm.is_some().then_some("up")>{r.wpm.clone()}</div>
                             </div>
                             <div class="resultStat main">
                                 <div class="label">"acc"</div>
-                                <div class="value">{r.acc.clone()}</div>
+                                <div class="value" aria-label=r.balloons.acc.clone() data-balloon-pos="up" data-balloon-break="">{r.acc.clone()}</div>
                             </div>
                         </div>
                         <ResultChart chart=r.chart.clone()/>
                     </div>
-                    <div class="secondaryStats">
+                    <div class="secondaryStats" class:hidden=crate::the_rest::glarses_mode>
                         <div class="resultStat secondary">
                             <div class="label">"test type"</div>
                             <div class="text">{r.test_type.iter().enumerate().map(|(i, t)| view! { {(i > 0).then(|| view! { <br/> })}{t.clone()} }).collect_view()}</div>
@@ -786,19 +968,40 @@ fn ResultPage() -> impl IntoView {
                                 <div class="text">{r.other.iter().enumerate().map(|(i, t)| view! { {(i > 0).then(|| view! { <br/> })}{t.clone()} }).collect_view()}</div>
                             </div>
                         })}
-                        {stat("raw", r.raw.clone())}
-                        {stat("characters", r.characters.clone())}
-                        {stat("consistency", r.consistency.clone())}
+                        {stat("raw", r.raw.clone(), r.balloons.raw.clone(), false)}
+                        {stat("characters", r.characters.clone(), Some("correct\nincorrect\nextra\nmissed".into()), true)}
+                        {stat("consistency", r.consistency.clone(), Some(r.balloons.consistency.clone()), false)}
                         <div class="resultStat secondary">
                             <div class="label">"time"</div>
-                            <div class="value">
+                            <div class="value" aria-label=r.balloons.time.clone() data-balloon-pos="up">
                                 <div>{r.time.clone()}</div>
                                 <div class="timeNote">{r.time_afk.clone()}</div>
                                 <div class="timeNote">{r.time_today.clone()}</div>
                             </div>
                         </div>
+                        {
+                            let search = r.daily_lb_search.clone();
+                            view! {
+                                <Show when=move || ui.daily_lb_rank.get().is_some()>
+                                    <div class="resultStat secondary dailyLeaderboard">
+                                        <div class="label">"daily leaderboard"</div>
+                                        <a class="value" href=format!("/leaderboards?{search}") aria-label="Show daily leaderboard" data-balloon-pos="up"
+                                            on:click={
+                                                let search = search.clone();
+                                                move |e: web_sys::MouseEvent| {
+                                                    e.prevent_default();
+                                                    controller::show_page_with_search(Page::Leaderboards, &search);
+                                                }
+                                            }>
+                                            {move || engine::format::rank(ui.daily_lb_rank.get(), "")}
+                                        </a>
+                                    </div>
+                                </Show>
+                            }
+                        }
+                        {r.quote.clone().map(crate::quotes_ui::quote_source)}
                     </div>
-                    <div id="resultWordsHistory" class:hidden=move || !history_open.get()>
+                    <div id="resultWordsHistory" class:hidden=move || !history_open.get() || crate::the_rest::glarses_mode()>
                         <div class="title">
                             <span>"input history"</span>
                             <button type="button" tabindex="-1" id="copyWordsListButton" class="textButton titleButton first" aria-label="Copy words list"
@@ -821,7 +1024,7 @@ fn ResultPage() -> impl IntoView {
                                 </div>
                             })}
                         </div>
-                        <div class="words" inner_html=move || {
+                        <div class="words" class:rightToLeftTest=move || ui.language_rtl.get() class:joiningScript=move || ui.joining_script.get() inner_html=move || {
                             let h = heat();
                             history.with_value(|history| bursts.with_value(|bursts| {
                                 history.iter().zip(bursts.iter()).map(|(html, burst)| match h.as_ref().and_then(|h| h.word_color(*burst, unit())) {
@@ -832,7 +1035,7 @@ fn ResultPage() -> impl IntoView {
                             }))
                         }></div>
                     </div>
-                    <Show when=move || ui.replay.with(Option::is_some) && !ui.screenshotting.get()>
+                    <Show when=move || ui.replay.with(Option::is_some) && !ui.screenshotting.get() && !crate::the_rest::glarses_mode()>
                         <div id="resultReplay">
                             <div class="title">
                                 "watch replay "
@@ -848,7 +1051,7 @@ fn ResultPage() -> impl IntoView {
                                 <p id="replayStats">{move || ui.replay.with(|r| r.as_ref().map(|r| r.stats.clone()).unwrap_or_default())}</p>
                             </div>
                             <div id="replayWordsWrapper">
-                                <div id="replayWords" class="words" data-ui-element="replayWords">
+                                <div id="replayWords" class="words" class:rightToLeftTest=move || ui.language_rtl.get() class:joiningScript=move || ui.joining_script.get() data-ui-element="replayWords">
                                     {move || ui.replay.with(|r| r.as_ref().map(|r| r.words.clone()).unwrap_or_default()).into_iter().enumerate().map(|(wi, w)| {
                                         let html: String = w.letters.iter().enumerate().map(|(li, l)| {
                                             let class = match l.state {
@@ -884,14 +1087,14 @@ fn ResultPage() -> impl IntoView {
                             <span>"monkeytype.com"</span>
                         </div>
                     </Show>
-                    <Show when=move || ui.can_retry_saving.get()>
+                    <Show when=move || ui.can_retry_saving.get() && !crate::the_rest::glarses_mode()>
                         <div class="retrySaving">
                             <button type="button" class="button" id="retrySavingResultButton" on:click=move |_| crate::account::retry_saving_result()>
                                 <i class="fa-redo fas"></i>"Retry saving result"
                             </button>
                         </div>
                     </Show>
-                    <div class="loginPrompt" class:hidden=move || ui.screenshotting.get() || account.user.with(Option::is_some)>
+                    <div class="loginPrompt" class:hidden=move || ui.screenshotting.get() || account.user.with(Option::is_some) || crate::the_rest::glarses_mode()>
                         <a href="/login" on:click=move |e: ev::MouseEvent| { e.prevent_default(); controller::show_page(Page::Login); }>"Sign in"</a>
                         " to save your result"
                     </div>
@@ -910,13 +1113,15 @@ fn ResultPage() -> impl IntoView {
                     }
                     crate::modals::show(crate::modals::ModalId::PractiseWords);
                 }))}
-                {button("showWordHistoryButton", "Toggle words history", "fa-align-left fas", Box::new(move || history_open.update(|o| *o = !*o)))}
-                {button("watchReplayButton", "Watch replay", "fa-backward fas", Box::new(controller::toggle_replay))}
-                <button type="button" class="text resultButton" id="saveScreenshotButton"
-                    aria-label="Copy screenshot to clipboard (shift click to download)"
-                    on:click=move |e: ev::MouseEvent| controller::screenshot_result(e.shift_key())>
-                    <i class=move || if shift_held.get() { "fa-download fas fa-fw" } else { "fa-image far fa-fw" }></i>
-                </button>
+                <Show when=move || !crate::the_rest::glarses_mode()>
+                    {button("showWordHistoryButton", "Toggle words history", "fa-align-left fas", Box::new(move || history_open.update(|o| *o = !*o)))}
+                    {button("watchReplayButton", "Watch replay", "fa-backward fas", Box::new(controller::toggle_replay))}
+                    <button type="button" class="text resultButton" id="saveScreenshotButton"
+                        aria-label="Copy screenshot to clipboard (shift click to download)"
+                        on:click=move |e: ev::MouseEvent| controller::screenshot_result(e.shift_key())>
+                        <i class=move || if shift_held.get() { "fa-download fas fa-fw" } else { "fa-image far fa-fw" }></i>
+                    </button>
+                </Show>
             </div>
         </div>
     }
@@ -992,8 +1197,32 @@ pub(crate) fn ResultChart(chart: ChartVm, #[prop(optional)] mini: bool, #[prop(o
     let show_errors = RwSignal::new(true);
     let at_zero = Memo::new(move |_| ui.config.with(|c| c.start_graphs_at_zero));
     let n = chart.wpm.len().max(1);
-    let max_speed = chart.wpm.iter().chain(chart.burst.iter()).cloned().fold(0.0_f64, f64::max).max(10.0);
-    let min_speed = chart.wpm.iter().chain(chart.burst.iter()).cloned().fold(f64::INFINITY, f64::min);
+    // smoothWithValueWindow(burst, 1, max * 0.25) unless "smoothed burst" is off
+    let burst_data = Memo::new({
+        let burst = chart.burst.clone();
+        move |_| {
+            if mini || !crate::the_rest::smoothed_burst() {
+                return burst.clone();
+            }
+            let window = burst.iter().cloned().fold(f64::NEG_INFINITY, f64::max) * 0.25;
+            smooth_with_value_window(&burst, 1, window)
+        }
+    });
+    // getMinMax: the visible lines
+    let raw_data = chart.raw.clone();
+    let wpm_data = chart.wpm.clone();
+    let shown_values = Memo::new(move |_| {
+        let mut v = wpm_data.clone();
+        if show_burst.get() {
+            v.extend(burst_data.get());
+        }
+        if show_raw.get() {
+            v.extend(raw_data.iter().cloned());
+        }
+        v
+    });
+    let max_speed = move || shown_values.with(|v| v.iter().cloned().fold(0.0_f64, f64::max).max(10.0));
+    let min_speed = move || shown_values.with(|v| v.iter().cloned().fold(f64::INFINITY, f64::min));
     let max_err = chart.err.iter().cloned().max().unwrap_or(0).max(1) as f64;
     // in percent of the plot area
     let x = move |i: usize| if n <= 1 { 0.0 } else { 100.0 * i as f64 / (n - 1) as f64 };
@@ -1001,6 +1230,7 @@ pub(crate) fn ResultChart(chart: ChartVm, #[prop(optional)] mini: bool, #[prop(o
     // 208px tall
     let mini_ticks = move |lo: f64, hi: f64, precision: Option<i32>| chartjs_ticks(lo, hi, 208.0, precision);
     let bounds = move || {
+        let (min_speed, max_speed) = (min_speed(), max_speed());
         if mini {
             let lo = if at_zero.get() || !min_speed.is_finite() { 0.0 } else { min_speed };
             let t = mini_ticks(lo, max_speed, None);
@@ -1014,7 +1244,7 @@ pub(crate) fn ResultChart(chart: ChartVm, #[prop(optional)] mini: bool, #[prop(o
     let err_top = if mini { chartjs_ticks(0.0, max_err, 208.0, Some(0)).last().copied().unwrap_or(max_err) } else { max_err };
     let ye = move |v: f64| 100.0 * (1.0 - v / err_top);
     let wpm = chart.wpm.clone();
-    let burst = chart.burst.clone();
+    let raw = StoredValue::new(chart.raw.clone());
     let path = move |data: &[f64], bt: (f64, f64)| {
         data.iter().enumerate().map(|(i, v)| format!("{}{:.2},{:.2}", if i == 0 { "M" } else { "L" }, x(i), y(*v, bt))).collect::<String>()
     };
@@ -1069,7 +1299,8 @@ pub(crate) fn ResultChart(chart: ChartVm, #[prop(optional)] mini: bool, #[prop(o
                     <div class="tick bottom" style:left=format!("{}%", x(i))>{l.clone()}</div>
                 }).collect_view()}
                 <svg class="resultChart" viewBox="0 0 100 100" preserveAspectRatio="none">
-                    <path class="burst" class:hidden=move || !show_burst.get() d=move || path(&burst, bounds())/>
+                    <path class="burst" class:hidden=move || !show_burst.get() d=move || path(&burst_data.get(), bounds())/>
+                    <path class="raw" class:hidden=move || !show_raw.get() || raw.with_value(Vec::is_empty) d=move || raw.with_value(|r| path(r, bounds()))/>
                     <path class="wpm" d=move || path(&wpm, bounds())/>
                 </svg>
                 {err.iter().enumerate().filter(|(_, e)| **e > 0).map(|(i, e)| view! {
@@ -1087,7 +1318,7 @@ fn Footer() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
     let cl = use_context::<CommandLineState>().unwrap();
     let cfg = ui.config;
-    let focus = move || ui.test_active.get();
+    let focus = move || ui.focus_mode.get();
     // states/hotkeys.ts + Kbd.tsx
     let quick_restart_key = move || match cfg.with(|c| c.quick_restart) {
         QuickRestart::Off => "tab > enter",
@@ -1161,31 +1392,32 @@ fn Footer() -> impl IntoView {
 fn Notifications() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
     view! {
-        <div id="notifications" data-ui-element="notifications">
-            <Show when=move || ui.notifications.with(|n| n.iter().filter(|(_, _, l)| *l == 2).count() > 1)>
+        <div id="notifications" data-ui-element="notifications" style:margin-top=move || format!("{}px", crate::banners::offset_top())>
+            <Show when=move || ui.notifications.with(|n| n.iter().filter(|(_, _, l, _)| *l == 2).count() > 1)>
                 <button type="button" class="clearAll" on:click=move |_| ui.notifications.set(Vec::new())>
                     <i class="fa-times fas"></i>"Clear all"
                 </button>
             </Show>
-            <For each=move || ui.notifications.get() key=|(id, _, _)| *id let:n>
+            <For each=move || ui.notifications.get() key=|(id, _, _, _)| *id let:n>
                 {
-                    let (id, message, level) = n;
+                    let (id, message, level, custom_title) = n;
                     let error = level == 2;
                     let (icon, title) = match level {
                         1 => ("fa-check-circle fas", "Success"),
                         2 => ("fa-times-circle fas", "Error"),
                         _ => ("fa-info-circle fas", "Notice"),
                     };
+                    let title = custom_title.unwrap_or_else(|| title.to_string());
                     view! {
-                        <div class="notificationWrap" class:hidden=move || ui.test_active.get()>
+                        <div class="notificationWrap" class:hidden=move || ui.focus_mode.get()>
                             <div class="notification" class:error=error class:success=level == 1 class:notice=level == 0
-                                on:click=move |_| ui.notifications.update(|v| v.retain(|(i, _, _)| *i != id))>
+                                on:click=move |_| ui.notifications.update(|v| v.retain(|(i, _, _, _)| *i != id))>
                                 <div class="inner">
                                     <div class="title">
                                         <i class=icon></i>
                                         {title}
                                     </div>
-                                    <div>{message}</div>
+                                    <div inner_html=message></div>
                                 </div>
                             </div>
                         </div>
@@ -1208,18 +1440,42 @@ pub struct CommandLineState {
     pub open: RwSignal<bool>,
     pub input: RwSignal<String>,
     pub subgroup: RwSignal<Option<usize>>,
+    /// The subgroups opened on the way to `subgroup` (`CommandlineLists` stack).
+    pub parents: RwSignal<Vec<usize>>,
     pub active: RwSignal<usize>,
+    /// The typed value's validation message.
+    pub warning: RwSignal<Option<String>>,
+    /// `hasError`: shakes for half a second after an invalid submit.
+    pub has_error: RwSignal<bool>,
 }
 
 impl CommandLineState {
     fn new() -> Self {
-        Self { input_mode: RwSignal::new(None), open: RwSignal::new(false), input: RwSignal::new(String::new()), subgroup: RwSignal::new(None), active: RwSignal::new(0) }
+        Self {
+            input_mode: RwSignal::new(None),
+            open: RwSignal::new(false),
+            input: RwSignal::new(String::new()),
+            subgroup: RwSignal::new(None),
+            parents: RwSignal::new(Vec::new()),
+            active: RwSignal::new(0),
+            warning: RwSignal::new(None),
+            has_error: RwSignal::new(false),
+        }
+    }
+
+    /// An invalid submit: shake, and keep the command line open.
+    fn shake(&self) {
+        let has_error = self.has_error;
+        has_error.set(true);
+        let _ = set_timeout(move || has_error.set(false), std::time::Duration::from_millis(500));
     }
 
     fn show(&self) {
         self.input_mode.set(None);
         self.input.set(String::new());
+        self.warning.set(None);
         self.subgroup.set(None);
+        self.parents.set(Vec::new());
         self.active.set(0);
         self.open.set(true);
         let _ = set_timeout(
@@ -1256,7 +1512,13 @@ fn CommandLine() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
     let cl = use_context::<CommandLineState>().unwrap();
 
-    let built = Memo::new(move |_| crate::commandline::build(&ui.config.get()));
+    let custom_text_open = use_context::<CustomTextOpen>().unwrap().0;
+    // rebuilt on open too: the commands' `available()` reads the page and the user
+    let built = Memo::new(move |_| {
+        cl.open.track();
+        ui.page.track();
+        crate::commandline::build(&ui.config.get())
+    });
     let visible = Memo::new(move |_| {
         let (root, groups) = built.get();
         if cl.input_mode.get().is_some() {
@@ -1275,20 +1537,32 @@ fn CommandLine() -> impl IntoView {
                 let skip = |g: &crate::commandline::Subgroup| matches!(g.config_key.as_deref(), Some("themeLight" | "themeDark"));
                 let mut used = vec![false; groups.len()];
                 let mut all: Vec<_> = Vec::new();
-                for c in &root {
-                    match c.action {
-                        crate::commandline::Action::Open(i) => {
-                            used[i] = true;
-                            if !skip(&groups[i]) {
-                                all.extend(groups[i].list.iter().cloned());
+                // nested subgroups (custom font) expand in place too
+                fn expand(
+                    list: &[crate::commandline::Command],
+                    groups: &[crate::commandline::Subgroup],
+                    used: &mut [bool],
+                    all: &mut Vec<crate::commandline::Command>,
+                    skip: &dyn Fn(&crate::commandline::Subgroup) -> bool,
+                ) {
+                    for c in list {
+                        match c.action {
+                            crate::commandline::Action::Open(i) if !used[i] => {
+                                used[i] = true;
+                                if !skip(&groups[i]) {
+                                    expand(&groups[i].list, groups, used, all, skip);
+                                }
                             }
+                            crate::commandline::Action::Open(_) => {}
+                            _ => all.push(c.clone()),
                         }
-                        _ => all.push(c.clone()),
                     }
                 }
-                for (i, g) in groups.iter().enumerate() {
-                    if !used[i] && !skip(g) {
-                        all.extend(g.list.iter().cloned());
+                expand(&root, &groups, &mut used, &mut all, &skip);
+                for i in 0..groups.len() {
+                    if !used[i] {
+                        let list = groups[i].list.clone();
+                        expand(&list, &groups, &mut used, &mut all, &skip);
                     }
                 }
                 crate::commandline::filter(&all, &input, true)
@@ -1326,6 +1600,9 @@ fn CommandLine() -> impl IntoView {
         let Some(cmd) = list.get(index).cloned() else { return };
         match cmd.action {
             crate::commandline::Action::Open(g) => {
+                if let Some(current) = cl.subgroup.get_untracked() {
+                    cl.parents.update(|p| p.push(current));
+                }
                 cl.subgroup.set(Some(g));
                 cl.input.set(String::new());
                 cl.active.set(0);
@@ -1367,8 +1644,18 @@ fn CommandLine() -> impl IntoView {
             }
             crate::commandline::Action::Input { key, display } => {
                 let current = crate::commandline::current_value_string(&ui.config.get_untracked(), &key);
+                cl.warning.set(None);
                 cl.input_mode.set(Some((key, display)));
                 cl.input.set(current);
+            }
+            crate::commandline::Action::RunInput(what, display, initial) => {
+                cl.warning.set(None);
+                cl.input_mode.set(Some((what.key(), display)));
+                cl.input.set(initial);
+            }
+            crate::commandline::Action::Run(r) => {
+                cl.hide(ui);
+                run_command(ui, r, custom_text_open);
             }
         }
     };
@@ -1394,13 +1681,37 @@ fn CommandLine() -> impl IntoView {
             }
             "Enter" => {
                 e.prevent_default();
-                if let Some((key, _)) = cl.input_mode.get_untracked() {
-                    match crate::commandline::parse_input(&key, &cl.input.get_untracked(), &ui.config.get_untracked()) {
-                        Ok(value) => {
-                            cl.hide(ui);
-                            controller::apply_setting(&key, &value);
+                let input_mode = cl.input_mode.get_untracked();
+                let input = cl.input.get_untracked();
+                let config = ui.config.get_untracked();
+                if let Some((key, _)) = &input_mode
+                    && let Some(warning) = crate::commandline::input_warning(key, &input, &config)
+                {
+                    cl.warning.set(Some(warning));
+                    cl.shake();
+                } else if let Some((key, _)) = &input_mode
+                    && key.starts_with('@')
+                {
+                    cl.hide(ui);
+                    match key.as_str() {
+                        "@searchProfile" if !input.trim().is_empty() => crate::profile::show(input.trim()),
+                        "@importSettings" if !input.is_empty() => controller::apply_config_json(&input),
+                        // lists/font-family.ts: spaces become underscores
+                        "@customFontName" => controller::apply_setting("fontFamily", &serde_json::json!(input.replace(' ', "_"))),
+                        k => {
+                            if let Some(i) = k.strip_prefix("@backgroundFilter").and_then(|i| i.parse().ok())
+                                && let Some(filter) = crate::commandline::background_filter_with(&config, i, &input)
+                            {
+                                controller::apply_setting("customBackgroundFilter", &serde_json::json!(filter));
+                            }
                         }
-                        Err(msg) => ui.notify(msg),
+                    }
+                } else if let Some((key, _)) = input_mode {
+                    // overrideValue: the background url is trimmed
+                    let input = if key == "customBackground" { input.trim().to_string() } else { input };
+                    if let Ok(value) = crate::commandline::parse_input(&key, &input, &config) {
+                        cl.hide(ui);
+                        controller::apply_setting(&key, &value);
                     }
                 } else {
                     run(cl.active.get_untracked());
@@ -1413,8 +1724,11 @@ fn CommandLine() -> impl IntoView {
                 if cl.input_mode.get_untracked().is_some() {
                     cl.input_mode.set(None);
                     cl.input.set(String::new());
+                    cl.warning.set(None);
                 } else if cl.subgroup.get_untracked().is_some() {
-                    cl.subgroup.set(None);
+                    let mut parent = None;
+                    cl.parents.update(|p| parent = p.pop());
+                    cl.subgroup.set(parent);
                     cl.input.set(String::new());
                     cl.active.set(0);
                 } else {
@@ -1430,7 +1744,7 @@ fn CommandLine() -> impl IntoView {
             <div id="commandLineWrapper" on:mousedown=(move |e: ev::MouseEvent| {
                 if e.target() == e.current_target() { cl.hide(ui); }
             })>
-                <div id="commandLine" class="modal">
+                <div id="commandLine" class="modal" class:animate-shake=move || cl.has_error.get()>
                     <div class="searchRow">
                         <i class=move || {
                             let icon = if cl.input_mode.get().is_some() || cl.subgroup.get().is_some() { "fa-chevron-right" } else { "fa-search" };
@@ -1446,10 +1760,25 @@ fn CommandLine() -> impl IntoView {
                                 (None, None) => "Search...".to_string(),
                             })
                             prop:value=move || cl.input.get()
-                            on:input=(move |e: ev::Event| { cl.input.set(event_target_value(&e)); cl.active.set(0); })
+                            on:input=(move |e: ev::Event| {
+                                let value = event_target_value(&e);
+                                // the input commands' validation, as you type
+                                let warning = cl.input_mode.with_untracked(|m| {
+                                    m.as_ref().and_then(|(key, _)| ui.config.with_untracked(|c| crate::commandline::input_warning(key, &value, c)))
+                                });
+                                cl.warning.set(warning);
+                                cl.input.set(value);
+                                cl.active.set(0);
+                            })
                             on:keydown=on_keydown
                         />
                     </div>
+                    {move || cl.warning.get().map(|message| view! {
+                        <div class="grid grid-cols-[auto_1fr] bg-sub-alt py-2 text-xs">
+                            <i class="fas fa-fw fa-exclamation-triangle mx-[1.15rem] text-error"></i>
+                            <div class="text-error">{message}</div>
+                        </div>
+                    })}
                     <div class="suggestions" class:hasItems=move || !visible.with(|v| v.is_empty())>
                         <For
                             each=(move || visible.get().into_iter().enumerate().collect::<Vec<(usize, crate::commandline::Command)>>())
@@ -1608,6 +1937,7 @@ fn CustomTextModal() -> impl IntoView {
 
     let chain = use_context::<crate::modals::CustomTextChain>().unwrap();
     let long_warning = RwSignal::new(false);
+    let challenge_warning = RwSignal::new(false);
     let is_long_loaded = move || ui.custom_text_indicator.with_untracked(|i| i.as_ref().is_some_and(|(_, long)| *long));
     let disable_long_tracking = move || {
         controller::set_custom_text_indicator(None);
@@ -1658,6 +1988,7 @@ fn CustomTextModal() -> impl IntoView {
             limit_time.set(f.limit_time);
             limit_section.set(f.limit_section);
             long_warning.set(is_long_loaded());
+            challenge_warning.set(crate::challenges::is_loaded());
         }
     });
 
@@ -1670,11 +2001,15 @@ fn CustomTextModal() -> impl IntoView {
             limit_section: limit_section.get_untracked(),
             pipe_delimiter: pipe.get_untracked(),
         };
+        if crate::challenges::is_loaded() {
+            ui.notify("Challenge cleared".into());
+            crate::challenges::clear();
+        }
         if controller::apply_custom_text(form) {
             open.set(false);
         }
     };
-    let limit_disabled = move || mode.get() == FormMode::Simple || long_warning.get();
+    let limit_disabled = move || mode.get() == FormMode::Simple || long_warning.get() || challenge_warning.get();
 
     // handleDelimiterChange
     let set_delimiter = move |new_pipe: bool| {
@@ -1739,6 +2074,14 @@ fn CustomTextModal() -> impl IntoView {
                                         </div>
                                     </div>
                                 </Show>
+                                <Show when=move || challenge_warning.get()>
+                                    <div class="ctLongWarning" on:click=move |_| challenge_warning.set(false)>
+                                        <div>
+                                            <p class="ctLongWarningTitle">"A challenge is currently loaded."<br/>"Editing the settings will clear the challenge."</p>
+                                            <p class="ctLongWarningSub">"Click anywhere to edit."</p>
+                                        </div>
+                                    </div>
+                                </Show>
                                 <textarea class="ctTextarea" placeholder="type or paste your custom text"
                                     prop:value=move || text.get()
                                     on:input=(move |e: ev::Event| text.set(event_target_value(&e)))
@@ -1761,9 +2104,9 @@ fn CustomTextModal() -> impl IntoView {
                                     })
                                 ></textarea>
                             </div>
-                            <button type="submit" class="button ctOk" disabled=move || long_warning.get()>"ok"</button>
+                            <button type="submit" class="button ctOk" disabled=move || long_warning.get() || challenge_warning.get()>"ok"</button>
                         </div>
-                        <div class="ctSidebar" class:ctDisabled=move || long_warning.get()>
+                        <div class="ctSidebar" class:ctDisabled=move || long_warning.get() || challenge_warning.get()>
                             {group("Mode", "fa-cog", "Change the way words are generated.", view! {
                                 <div class="ctRow">
                                     {mode_button("simple", FormMode::Simple)}
@@ -1841,7 +2184,8 @@ fn LiveStats() -> impl IntoView {
     use engine::config::{LiveStyle, TimerColor, TimerStyle};
     let ui = use_context::<Ui>().unwrap();
     let cfg = ui.config;
-    let live = move || ui.live.get();
+    // showLiveStats: isTestActive() && isFocusMode()
+    let live = move || ui.live.get().filter(|_| ui.focus_mode.get());
     let color_class = move || match cfg.with(|c| c.timer_color) {
         TimerColor::Main => "timerColorMain",
         TimerColor::Sub => "timerColorSub",
@@ -1935,5 +2279,237 @@ fn CustomBackground() -> impl IntoView {
                     }/>
             </Show>
         </div>
+    }
+}
+
+/// `CapsWarning.tsx`.
+#[component]
+fn CapsWarning() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let shown = move || ui.config.with(|c| c.caps_lock_warning) && ui.caps_lock.get();
+    view! {
+        <Show when=shown>
+            <div class="pointer-events-none absolute -top-10 left-1/2 z-999 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-(--roundness) bg-main p-4 px-8 text-base text-bg">
+                <i class="fas fa-lock"></i>
+                "Caps Lock"
+            </div>
+        </Show>
+    }
+}
+
+/// `FunboxTimer.tsx`.
+#[component]
+fn FunboxTimer(id: &'static str, #[prop(into)] visible: Signal<bool>, #[prop(into)] text: Signal<String>, #[prop(default = true)] animated: bool) -> impl IntoView {
+    let content = move || view! {
+        <div class="pointer-events-none absolute -top-24 left-1/2 w-max -translate-x-1/2 select-none">
+            <div id=id class="rounded-(--roundness) bg-main p-4 text-center text-base text-bg">{move || text.get()}</div>
+        </div>
+    };
+    if animated {
+        view! { <crate::xp_bar::FadeShow when=visible>{content()}</crate::xp_bar::FadeShow> }.into_any()
+    } else {
+        view! { <Show when=move || visible.get()>{content()}</Show> }.into_any()
+    }
+}
+
+/// `MemoryFunboxTimer.tsx`: counts the time to memorise the words down, then
+/// hides them.
+#[component]
+fn MemoryFunboxTimer() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let remaining = RwSignal::new(0i64);
+    let interval = StoredValue::new(None::<leptos::leptos_dom::helpers::IntervalHandle>);
+    Effect::new(move |_| {
+        let duration = ui.memory_timer.get();
+        if let Some(h) = interval.get_value() {
+            h.clear();
+            interval.set_value(None);
+        }
+        let Some(duration) = duration else {
+            remaining.set(0);
+            return;
+        };
+        remaining.set(duration);
+        let handle = leptos::leptos_dom::helpers::set_interval(
+            move || {
+                remaining.update(|r| *r -= 1);
+                if remaining.get_untracked() <= 0 {
+                    ui.memory_timer.set(None);
+                    ui.words_wrapper_hidden.set(true);
+                }
+            },
+            std::time::Duration::from_secs(1),
+        );
+        interval.set_value(handle.ok());
+    });
+    view! {
+        <FunboxTimer
+            id="memoryTimer"
+            visible=Signal::derive(move || remaining.get() > 0)
+            text=Signal::derive(move || format!("Time left to memorise all words: {}s", remaining.get()))
+            animated=false
+        />
+    }
+}
+
+/// `smoothWithValueWindow(arr, windowSize, valueWindowSize)`: each value
+/// averaged with its neighbours that are within the value window.
+fn smooth_with_value_window(arr: &[f64], window: usize, value_window: f64) -> Vec<f64> {
+    (0..arr.len())
+        .map(|i| {
+            let current = arr[i];
+            let from = i.saturating_sub(window);
+            let to = (i + window + 1).min(arr.len());
+            let (sum, count) = arr[from..to]
+                .iter()
+                .filter(|v| (*v - current).abs() <= value_window)
+                .fold((0.0, 0), |(s, c), v| (s + v, c + 1));
+            if count > 0 { sum / count as f64 } else { current }
+        })
+        .collect()
+}
+
+/// The `exec` of the command line's commands that aren't settings.
+fn run_command(ui: Ui, r: crate::commandline::Run, custom_text_open: RwSignal<bool>) {
+    use crate::commandline::Run;
+    use engine::session::RestartOptions;
+    match r {
+        Run::NextTest => controller::restart(RestartOptions::default()),
+        Run::RepeatTest => controller::restart(RestartOptions { with_same_wordset: true, ..Default::default() }),
+        Run::PractiseMissed => controller::start_practise(engine::practise_words::Missed::Words, false),
+        Run::PractiseSlow => controller::start_practise(engine::practise_words::Missed::Off, true),
+        Run::PractiseBoth => controller::start_practise(engine::practise_words::Missed::Words, true),
+        Run::PractiseCustom => crate::modals::show(crate::modals::ModalId::PractiseWords),
+        Run::ToggleWordHistory => ui.history_toggle.update(|n| *n += 1),
+        Run::CopyScreenshot => {
+            let _ = set_timeout(|| controller::screenshot_result(false), std::time::Duration::from_millis(500));
+        }
+        Run::DownloadScreenshot => {
+            let _ = set_timeout(|| controller::screenshot_result(true), std::time::Duration::from_millis(500));
+        }
+        Run::CopyWords => controller::copy_words_list(),
+        Run::CustomText => custom_text_open.set(true),
+        Run::QuoteSearch => {
+            controller::apply_setting("mode", &serde_json::json!("quote"));
+            crate::modals::show(crate::modals::ModalId::QuoteSearch);
+        }
+        Run::AddQuoteFavorite => crate::quotes_ui::set_current_quote_favorite(true),
+        Run::RemoveQuoteFavorite => crate::quotes_ui::set_current_quote_favorite(false),
+        Run::BailOutNo => {}
+        Run::BailOut => controller::bail_out(),
+        Run::ShareTestSettings => crate::modals::show(crate::modals::ModalId::ShareTestSettings),
+        Run::AddThemeFavorite | Run::RemoveThemeFavorite => {
+            let (mut favs, theme) = ui.config.with_untracked(|c| (c.fav_themes.clone(), c.theme.clone()));
+            let theme = crate::theme::current_random_theme().unwrap_or(theme);
+            if r == Run::AddThemeFavorite {
+                if !favs.contains(&theme) {
+                    favs.push(theme);
+                }
+            } else {
+                favs.retain(|t| *t != theme);
+            }
+            controller::apply_setting("favThemes", &serde_json::json!(favs));
+        }
+        Run::ViewTypingPage => controller::show_test(),
+        Run::ViewLeaderboards => controller::show_page(Page::Leaderboards),
+        Run::ViewAbout => controller::show_page(Page::About),
+        Run::ViewSettings => controller::show_page(Page::Settings),
+        Run::ViewAccount => controller::show_page(if crate::account::is_authenticated() { Page::Account } else { Page::Login }),
+        Run::ToggleFullscreen => toggle_fullscreen(),
+        Run::ClearNotifications => ui.notifications.set(Vec::new()),
+        Run::LocalBackground => controller::pick_local_file(ui, controller::LOCAL_BACKGROUND_KEY, "image/*"),
+        Run::LocalFont => controller::pick_local_file(ui, controller::LOCAL_FONT_KEY, "font/woff,font/woff2,font/ttf,font/otf"),
+        Run::RemoveCustomBackground => {
+            controller::file_store(ui, controller::LOCAL_BACKGROUND_KEY, None);
+            controller::apply_setting("customBackground", &serde_json::json!(""));
+        }
+        Run::RemoveLocalFont => controller::file_store(ui, controller::LOCAL_FONT_KEY, None),
+        Run::ClearSwCache => {
+            wasm_bindgen_futures::spawn_local(async {
+                if let Some(caches) = js_get(&window(), "caches") {
+                    for name in js_call_array(&caches, "keys").await {
+                        let _ = js_call_promise(&caches, "delete", &name).await;
+                    }
+                }
+                let _ = window().location().reload();
+            });
+        }
+        Run::GetSwCache => {
+            wasm_bindgen_futures::spawn_local(async {
+                let names = match js_get(&window(), "caches") {
+                    Some(caches) => js_call_array(&caches, "keys").await.iter().filter_map(|v| v.as_string()).collect::<Vec<_>>().join(","),
+                    None => String::new(),
+                };
+                let _ = window().alert_with_message(&names);
+            });
+        }
+        Run::CopyResultStats => controller::copy_last_event_log(),
+        Run::ShowFpsCounter => crate::overlays::show_fps_counter(true),
+        Run::HideFpsCounter => crate::overlays::show_fps_counter(false),
+        Run::FixSkillIssue => crate::overlays::fix_skill_issue(),
+        Run::JoinDiscord => {
+            let _ = window().open_with_url("https://discord.gg/monkeytype");
+        }
+        Run::SignOut => crate::account::sign_out(),
+        Run::LoadChallenge(i) => crate::challenges::load(i),
+    }
+}
+
+fn js_get(target: &wasm_bindgen::JsValue, key: &str) -> Option<wasm_bindgen::JsValue> {
+    js_sys::Reflect::get(target, &key.into()).ok().filter(|v| !v.is_undefined() && !v.is_null())
+}
+
+async fn js_call_promise(target: &wasm_bindgen::JsValue, method: &str, arg: &wasm_bindgen::JsValue) -> Option<wasm_bindgen::JsValue> {
+    let f: js_sys::Function = js_get(target, method)?.dyn_into().ok()?;
+    let p: js_sys::Promise = f.call1(target, arg).ok()?.dyn_into().ok()?;
+    wasm_bindgen_futures::JsFuture::from(p).await.ok()
+}
+
+async fn js_call_array(target: &wasm_bindgen::JsValue, method: &str) -> Vec<wasm_bindgen::JsValue> {
+    let Some(f) = js_get(target, method).and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return Vec::new() };
+    let Some(p) = f.call0(target).ok().and_then(|p| p.dyn_into::<js_sys::Promise>().ok()) else { return Vec::new() };
+    match wasm_bindgen_futures::JsFuture::from(p).await {
+        Ok(v) => js_sys::Array::from(&v).iter().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// `toggleFullscreen()`.
+fn toggle_fullscreen() {
+    let doc: wasm_bindgen::JsValue = document().into();
+    let call = |target: &wasm_bindgen::JsValue, method: &str| {
+        if let Some(f) = js_get(target, method).and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+            let _ = f.call0(target);
+        }
+    };
+    if js_get(&doc, "fullscreenElement").is_some() {
+        call(&doc, "exitFullscreen");
+    } else if let Some(root) = document().document_element() {
+        call(&root.into(), "requestFullscreen");
+    }
+}
+
+/// `Premid.tsx`: hidden elements the PreMiD browser extension reads to show
+/// Discord rich presence.
+#[component]
+fn Premid() -> impl IntoView {
+    let ui = use_context::<Ui>().unwrap();
+    let test_mode = move || {
+        // getMode2(config, getCurrentQuote())
+        let quote_id = controller::current_quote().map(|q| q.id);
+        ui.config.with(|c| {
+            let mode2 = c.mode2(quote_id);
+            let funbox = if c.funbox.is_empty() { String::new() } else { format!(" {}", c.funbox.join(" ")) };
+            let mode = serde_json::to_value(c.mode).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+            format!("{mode} {mode2} {}{funbox}", c.language.replace('_', " "))
+        })
+    };
+    let seconds_left = move || {
+        let seconds = ui.live.with(|l| l.as_ref().map(|l| l.seconds).unwrap_or(0.0));
+        engine::format::js_number_to_string(ui.config.with(|c| c.time) as f64 - seconds)
+    };
+    view! {
+        <div id="premidTestMode" class="hidden">{test_mode}</div>
+        <div id="premidSecondsLeft" class="hidden">{seconds_left}</div>
     }
 }

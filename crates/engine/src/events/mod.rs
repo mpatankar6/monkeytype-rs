@@ -3,6 +3,7 @@
 
 pub mod data;
 pub mod helpers;
+pub mod json;
 pub mod live_cache;
 pub mod stats;
 pub mod timing_stats;

@@ -923,3 +923,120 @@ async fn user_reports_backlog_and_disabled() {
     let (s, body) = a.call("POST", "/users/report", Some(json!({}))).await;
     assert_eq!((s.as_u16(), body["message"].as_str()), (503, Some("User reporting is unavailable.")));
 }
+
+#[tokio::test]
+async fn quotes_ratings_favorites_reports_and_submissions() {
+    let dir = std::env::temp_dir().join(format!("mt-quotes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let existing = "The quick brown fox jumps over the lazy dog while the cat watches from the old wooden fence.";
+    std::fs::write(dir.join("english.json"), json!({ "quotes": [{ "id": 1, "text": existing, "source": "x", "length": 90 }] }).to_string()).unwrap();
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.quotes_dir = Some(dir.clone());
+    let mut a = Client::with_state(Arc::new(state));
+    a.sign_up("quoter").await;
+
+    // ratings: a first rating, then a changed one
+    let (s, body) = a.call("GET", "/quotes/rating?quoteId=5&language=english", None).await;
+    assert_eq!((s, body["data"].clone()), (StatusCode::OK, Value::Null));
+    let (s, body) = a.call("POST", "/quotes/rating", Some(json!({ "quoteId": 5, "language": "english", "rating": 4 }))).await;
+    assert_eq!((s, body["message"].as_str()), (StatusCode::OK, Some("Rating submitted")));
+    let (_, body) = a.call("POST", "/quotes/rating", Some(json!({ "quoteId": "5", "language": "english", "rating": 2 }))).await;
+    assert_eq!(body["message"], "Rating updated");
+    let (_, body) = a.call("GET", "/quotes/rating?quoteId=5&language=english", None).await;
+    assert_eq!((body["data"]["ratings"].clone(), body["data"]["totalRating"].clone(), body["data"]["average"].clone()), (json!(1), json!(2.0), json!(2.0)));
+    let (s, _) = a.call("POST", "/quotes/rating", Some(json!({ "quoteId": 5, "language": "english", "rating": 6 }))).await;
+    assert_eq!(s, 422);
+
+    // favorites
+    let (s, _) = a.call("POST", "/users/favoriteQuotes", Some(json!({ "language": "english", "quoteId": "5" }))).await;
+    assert_eq!(s, 200);
+    let (_, body) = a.call("GET", "/users/favoriteQuotes", None).await;
+    assert_eq!(body["data"], json!({ "english": ["5"] }));
+    let (s, _) = a.call("DELETE", "/users/favoriteQuotes", Some(json!({ "language": "english", "quoteId": "5" }))).await;
+    assert_eq!(s, 200);
+    let (_, body) = a.call("GET", "/users", None).await;
+    assert_eq!((body["data"]["favoriteQuotes"]["english"].clone(), body["data"]["quoteRatings"]["english"]["5"].clone()), (json!([]), json!(2)));
+
+    // reports: once per user
+    let report = json!({ "quoteId": "5", "quoteLanguage": "english", "reason": "Duplicate quote", "comment": "dupe", "captcha": "" });
+    let (s, body) = a.call("POST", "/quotes/report", Some(report.clone())).await;
+    assert_eq!(s, 200, "{body}");
+    let (s, _) = a.call("POST", "/quotes/report", Some(report)).await;
+    assert_eq!(s, 409);
+
+    // submissions: closed like monkeytype.com's live config, then open
+    let (_, body) = a.call("GET", "/quotes/isSubmissionEnabled", None).await;
+    assert_eq!(body["data"]["isEnabled"], false);
+    let text = "A brand new quote that is certainly long enough to be accepted by the submission form.";
+    let submit = |t: &str| json!({ "text": t, "source": "me", "language": "english", "captcha": "" });
+    let (s, _) = a.call("POST", "/quotes", Some(submit(text))).await;
+    assert_eq!(s, 503);
+    let mut open = AppState::new(Db::open_in_memory().unwrap());
+    open.configuration["quotes"]["submissionsEnabled"] = json!(true);
+    open.quotes_dir = Some(dir.clone());
+    let mut b = Client::with_state(Arc::new(open));
+    b.sign_up("submitter").await;
+    let (s, _) = b.call("POST", "/quotes", Some(submit("too short"))).await;
+    assert_eq!(s, 422);
+    let (s, body) = b.call("POST", "/quotes", Some(submit(text))).await;
+    assert_eq!((s, body["message"].as_str()), (StatusCode::OK, Some("Quote submission added")));
+    // a near duplicate of a quote in the file is dropped
+    let (s, _) = b.call("POST", "/quotes", Some(submit(&existing.replace("fence", "fences")))).await;
+    assert_eq!(s, 200);
+    let count: i64 = b.state.db.conn().query_row("SELECT COUNT(*) FROM new_quotes", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn compare_two_strings_matches_string_similarity() {
+    use server::quotes::compare_two_strings;
+    assert_eq!(compare_two_strings("french", "quebec"), 0.0);
+    assert_eq!(compare_two_strings("france", "france"), 1.0);
+    assert!((compare_two_strings("Olive-green table for sale, in extremely good condition.", "For sale: table in very good  condition, olive green in colour.") - 0.6060606060606061).abs() < 1e-12);
+    assert!((compare_two_strings("healed", "sealed") - 0.8).abs() < 1e-12);
+}
+
+#[tokio::test]
+async fn quote_moderators_approve_and_refuse_submissions() {
+    let dir = std::env::temp_dir().join(format!("mt-approve-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = json!({ "language": "english", "groups": [[0, 100]], "quotes": [{ "text": "An old quote that has been in the file for a long time already, way back.", "source": "old", "length": 73, "id": 7 }] });
+    std::fs::write(dir.join("english.json"), file.to_string()).unwrap();
+    let mut state = AppState::new(Db::open_in_memory().unwrap());
+    state.configuration["quotes"]["submissionsEnabled"] = json!(true);
+    state.quotes_dir = Some(dir.clone());
+    let mut a = Client::with_state(Arc::new(state));
+    let uid = a.sign_up("moderator").await;
+    for t in ["A first brand new quote, long enough to be accepted by the submission form here.", "Another fresh submission that is also comfortably past the sixty character minimum."] {
+        let (s, _) = a.call("POST", "/quotes", Some(json!({ "text": t, "source": "src", "language": "english", "captcha": "" }))).await;
+        assert_eq!(s, 200);
+    }
+    // not a moderator yet
+    let (s, _) = a.call("GET", "/quotes", None).await;
+    assert_eq!(s, 403);
+    {
+        let conn = a.state.db.conn();
+        let mut doc = server::db::user_by_uid(&conn, &uid).unwrap().unwrap().doc;
+        doc["quoteMod"] = json!(true);
+        server::db::save_user_doc(&conn, &uid, &doc).unwrap();
+    }
+    let (s, body) = a.call("GET", "/quotes", None).await;
+    assert_eq!(s, 200, "{body}");
+    let list = body["data"].as_array().unwrap().clone();
+    assert_eq!(list.len(), 2);
+    let (s, body) = a.call("POST", "/quotes/approve", Some(json!({ "quoteId": list[0]["_id"], "editSource": "edited" }))).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["message"], "Added quote to english.json.");
+    assert_eq!((body["data"]["id"].clone(), body["data"]["source"].clone(), body["data"]["approvedBy"].clone()), (json!(8), json!("edited"), json!("moderator")));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("english.json")).unwrap()).unwrap();
+    assert_eq!(saved["quotes"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["quotes"][1]["text"], list[0]["text"]);
+    let (s, _) = a.call("POST", "/quotes/reject", Some(json!({ "quoteId": list[1]["_id"] }))).await;
+    assert_eq!(s, 200);
+    let (_, body) = a.call("GET", "/quotes", None).await;
+    assert_eq!(body["data"], json!([]));
+    let (s, _) = a.call("POST", "/quotes/approve", Some(json!({ "quoteId": list[0]["_id"] }))).await;
+    assert_eq!(s, 404);
+    let _ = std::fs::remove_dir_all(dir);
+}

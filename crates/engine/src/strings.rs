@@ -140,3 +140,52 @@ pub fn are_characters_visually_equal(char1: &str, char2: &str, language: Option<
 pub fn whorf(speed: f64, wordlen: f64) -> f64 {
     speed.min((speed * 1.03f64.powf(-2.0 * (wordlen - 3.0))).floor())
 }
+
+/// `encodeURIComponent`: everything but `A-Z a-z 0-9 - _ . ! ~ * ' ( )`
+/// as UTF-8 percent escapes.
+pub fn encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `decodeURIComponent`, keeping malformed escapes as they are.
+pub fn decode_uri_component(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = s.get(i + 1..i + 3)
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+
+#[cfg(test)]
+mod uri_tests {
+    use super::*;
+
+    #[test]
+    fn uri_components_round_trip() {
+        assert_eq!(encode_uri_component("english 1k"), "english%201k");
+        assert_eq!(encode_uri_component("a&b=c/é"), "a%26b%3Dc%2F%C3%A9");
+        assert_eq!(encode_uri_component("it's(ok)!"), "it's(ok)!");
+        assert_eq!(decode_uri_component("a%26b%3Dc%2F%C3%A9"), "a&b=c/é");
+        assert_eq!(decode_uri_component("100%"), "100%");
+    }
+}

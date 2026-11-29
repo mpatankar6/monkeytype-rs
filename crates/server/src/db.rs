@@ -124,6 +124,25 @@ impl Db {
                  comment TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS reports_content_id ON reports (content_id);
+             -- quote submissions (upstream's `new-quotes` collection)
+             CREATE TABLE IF NOT EXISTS new_quotes (
+                 id TEXT PRIMARY KEY,
+                 text TEXT NOT NULL,
+                 source TEXT NOT NULL,
+                 language TEXT NOT NULL,
+                 submitted_by TEXT NOT NULL,
+                 timestamp INTEGER NOT NULL,
+                 approved INTEGER NOT NULL
+             );
+             -- quote ratings (upstream's `quote-rating` collection)
+             CREATE TABLE IF NOT EXISTS quote_ratings (
+                 quote_id INTEGER NOT NULL,
+                 language TEXT NOT NULL,
+                 ratings INTEGER NOT NULL,
+                 total_rating REAL NOT NULL,
+                 average REAL NOT NULL,
+                 PRIMARY KEY (quote_id, language)
+             );
              -- leaderboard reward jobs that have run (upstream's job ids)
              CREATE TABLE IF NOT EXISTS leaderboard_rewards (
                  job TEXT PRIMARY KEY,

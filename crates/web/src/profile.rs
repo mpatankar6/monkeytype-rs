@@ -202,16 +202,7 @@ pub fn ProfileSearchPage() -> impl IntoView {
 
 /// `formatRank`: "1st", "2nd", ...
 fn format_rank(rank: Option<f64>) -> String {
-    let Some(r) = rank else { return "-".into() };
-    let n = r as i64;
-    let suffix = match (n % 10, n % 100) {
-        (1, 11) | (2, 12) | (3, 13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{n}{suffix}")
+    engine::format::rank(rank.map(|r| r as i64), "-")
 }
 
 /// `formatTopPercentage`.

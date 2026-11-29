@@ -331,6 +331,22 @@ impl Default for Config {
 }
 
 impl Config {
+    /// A stored (possibly partial or outdated) config: missing keys and
+    /// invalid values take their defaults, unknown keys are dropped.
+    pub fn from_partial_json(stored: &serde_json::Value) -> Config {
+        let mut merged = serde_json::to_value(Config::default()).unwrap_or_default();
+        if let (Some(m), Some(stored)) = (merged.as_object_mut(), stored.as_object()) {
+            for (key, value) in stored {
+                let Some(default) = m.get(key).cloned() else { continue };
+                m.insert(key.clone(), value.clone());
+                if serde_json::from_value::<Config>(serde_json::Value::Object(m.clone())).is_err() {
+                    m.insert(key.clone(), default);
+                }
+            }
+        }
+        serde_json::from_value(merged).unwrap_or_default()
+    }
+
     /// `getMode2(config, quote)`.
     pub fn mode2(&self, quote_id: Option<i64>) -> String {
         match self.mode {
@@ -346,6 +362,22 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_configs_keep_their_valid_keys() {
+        let c = Config::from_partial_json(&serde_json::json!({
+            "quickRestart": "tab",
+            "punctuation": true,
+            "time": "not a number",
+            "mode": "nonsense",
+            "removedKey": 1
+        }));
+        assert_eq!(c.quick_restart, QuickRestart::Tab);
+        assert!(c.punctuation);
+        assert_eq!(c.time, Config::default().time);
+        assert_eq!(c.mode, Config::default().mode);
+        assert_eq!(Config::from_partial_json(&serde_json::json!("junk")), Config::default());
+    }
 
     #[test]
     fn default_roundtrips_through_upstream_json_shape() {
@@ -418,6 +450,29 @@ impl Config {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// One key's value, as upstream's JSON.
+    pub fn get_json(&self, key: &str) -> Option<serde_json::Value> {
+        serde_json::to_value(self).ok()?.get(key).cloned()
+    }
+
+    /// `setConfig(key, value)`: one key from JSON, then the override rules.
+    /// False when there is no such key or the value doesn't fit it.
+    pub fn set_json(&mut self, key: &str, value: serde_json::Value) -> bool {
+        let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(&*self) else { return false };
+        if !map.contains_key(key) {
+            return false;
+        }
+        map.insert(key.to_string(), value);
+        match serde_json::from_value::<Config>(serde_json::Value::Object(map)) {
+            Ok(next) => {
+                let previous = std::mem::replace(self, next);
+                self.apply_overrides(key, &previous);
+                true
+            }
+            Err(_) => false,
         }
     }
 

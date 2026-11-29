@@ -86,23 +86,30 @@ pub fn init() {
 
 /// The collection's queryFn: nothing when connections are disabled.
 async fn fetch() {
-    let Some(s) = state() else { return };
+    if let Err(message) = load().await
+        && let Some(ui) = ui()
+    {
+        ui.notify_error(format!("Error fetching connections:{message}"));
+    }
+}
+
+/// The friends route's loading step: the server configuration and the list.
+pub async fn load() -> Result<(), String> {
+    let Some(s) = state() else { return Ok(()) };
     let config = crate::leaderboards::server_configuration().await;
     let enabled = config["connections"]["enabled"].as_bool().unwrap_or(false);
     s.enabled.set(enabled);
     if !enabled {
         s.list.set(Some(Vec::new()));
-        return;
+        return Ok(());
     }
     let (status, body) = call("GET", "/connections", None).await;
     if status != 200 {
-        if let Some(ui) = ui() {
-            ui.notify_error(format!("Error fetching connections:{}", body["message"].as_str().unwrap_or("")));
-        }
-        return;
+        return Err(body["message"].as_str().unwrap_or("").to_string());
     }
     let list = body["data"].as_array().map(|a| a.iter().map(Connection::from_json).collect()).unwrap_or_default();
     s.list.set(Some(list));
+    Ok(())
 }
 
 /// `invalidateConnections`: download the list again.
@@ -113,6 +120,11 @@ pub fn invalidate() {
 /// Whether connections are enabled on the server.
 pub fn enabled() -> bool {
     state().is_some_and(|s| s.enabled.get())
+}
+
+/// `isConnectionsReady`, outside a reactive scope.
+pub fn is_ready_untracked() -> bool {
+    state().is_some_and(|s| s.list.with_untracked(Option::is_some))
 }
 
 /// Whether the list has been downloaded (`isConnectionsReady`).

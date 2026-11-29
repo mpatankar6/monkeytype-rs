@@ -799,6 +799,14 @@ fn active_funboxes_with_words() {
     assert_eq!(ws.words, words);
     assert!(fb.pseudolang().is_some());
     assert!(!fb.is_polyglot());
+    // the wordset is the generator: invented words, and an infinite length
+    assert_eq!(ws.len(), usize::MAX);
+    let mut rng = Seeded::new(3);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        seen.insert(ws.random_word(engine::words::wordset::FunboxWordsFrequency::Zipf, &mut rng).unwrap());
+    }
+    assert!(seen.iter().all(|w| w == "ab" || w == "ac"), "{seen:?}");
 
     let mut fb = active(&["polyglot"]);
     assert_eq!(fb.with_words(&words), None);
@@ -926,4 +934,45 @@ fn generator_uses_get_word_and_alter_text() {
 
     // same seed, same output (one shared random stream)
     assert_eq!(generate_with(&["rAnDoMcAsE"], 4), generate_with(&["rAnDoMcAsE"], 4));
+}
+
+#[test]
+fn activate_forces_configs_and_applies_funbox_settings() {
+    use engine::config::{Config, HighlightMode, KeymapMode};
+    use engine::funbox::effects::{activate_config, ActivateFailure};
+    // read_ahead forces highlight mode to letter or off: the first of them
+    let mut c = Config { funbox: vec!["read_ahead".into()], highlight_mode: HighlightMode::Word, ..Config::default() };
+    assert_eq!(activate_config(&mut c, false), Ok(()));
+    assert_eq!(c.highlight_mode, HighlightMode::Letter);
+    // layoutfluid's applyConfig: the first layout, and the keymap turns on
+    let mut c = Config { funbox: vec!["layoutfluid".into()], keymap_mode: KeymapMode::Off, ..Config::default() };
+    c.custom_layoutfluid = vec!["dvorak".into(), "colemak".into()];
+    assert_eq!(activate_config(&mut c, false), Ok(()));
+    assert_eq!((c.layout.as_str(), c.keymap_layout.as_str(), c.keymap_mode), ("dvorak", "dvorak", KeymapMode::Static));
+    // a joining script language turns noJoiningScript funboxes off
+    let names: Vec<&str> = engine::funbox::list::get_funbox_names().into_iter().filter(|n| {
+        get_funbox(n).is_ok_and(|f| f.has_property(engine::funbox::types::FunboxProperty::NoJoiningScript))
+    }).collect();
+    if let Some(name) = names.first() {
+        let mut c = Config { funbox: vec![name.to_string()], ..Config::default() };
+        assert_eq!(activate_config(&mut c, true), Err(ActivateFailure::Notice("Current language does not support this funbox mode".into())));
+    }
+}
+
+#[test]
+fn layoutfluid_timer_counts_down_and_switches() {
+    use engine::funbox::effects::layoutfluid_timer;
+    let layouts: Vec<String> = vec!["qwerty".into(), "dvorak".into(), "colemak".into()];
+    // 30s over 3 layouts: switches at 10 and 20
+    assert!(layoutfluid_timer(true, 5, 30, &layouts, "qwerty").is_empty());
+    assert_eq!(
+        layoutfluid_timer(true, 7, 30, &layouts, "qwerty"),
+        [LayoutfluidEffect::TimerText("Dvorak in: 3s".into()), LayoutfluidEffect::TimerVisible(true)]
+    );
+    assert_eq!(
+        layoutfluid_timer(true, 10, 30, &layouts, "qwerty"),
+        [LayoutfluidEffect::TimerVisible(false), LayoutfluidEffect::SetLayout("dvorak".into())]
+    );
+    // nothing outside time mode
+    assert!(layoutfluid_timer(false, 10, 30, &layouts, "qwerty").is_empty());
 }

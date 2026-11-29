@@ -202,3 +202,122 @@ pub fn read_ahead_handle_keydown(
 pub fn memory_timer_duration(words_len: usize) -> f64 {
     math_round((words_len as f64).powf(1.2))
 }
+
+/// `layoutfluid(time)` in `test-timer.ts`: the time mode layout switches.
+pub fn layoutfluid_timer(mode_is_time: bool, time: u32, config_time: u32, layouts: &[String], current_layout: &str) -> Vec<LayoutfluidEffect> {
+    use LayoutfluidEffect::*;
+    let mut out = Vec::new();
+    if !mode_is_time || layouts.is_empty() {
+        return out;
+    }
+    let switch_time = config_time as f64 / layouts.len() as f64;
+    let index = (time as f64 / switch_time).floor();
+    let layout = (index.is_finite() && index >= 0.0).then(|| layouts.get(index as usize)).flatten();
+    let floored: Vec<f64> = (1..layouts.len()).map(|i| (switch_time * i as f64).floor()).collect();
+    let until = [3.0, 2.0, 1.0].into_iter().find(|s| floored.contains(&(time as f64 + s)));
+    if let Some(sec) = until
+        && let Some(next) = layouts.get(index as usize + 1)
+    {
+        out.push(TimerText(format!("{} in: {sec}s", capitalize_first_letter(next))));
+        out.push(TimerVisible(true));
+    }
+    if let Some(l) = layout
+        && l != current_layout
+    {
+        out.push(TimerVisible(false));
+        out.push(SetLayout(l.clone()));
+    }
+    out
+}
+
+/// A config value as `checkForcedConfig` compares it.
+pub fn config_value(v: &serde_json::Value) -> ConfigValue {
+    match v {
+        serde_json::Value::Bool(b) => ConfigValue::Bool(*b),
+        serde_json::Value::Number(n) => ConfigValue::Number(n.as_f64().unwrap_or(f64::NAN)),
+        serde_json::Value::String(s) => ConfigValue::String(s.clone()),
+        _ => ConfigValue::Other,
+    }
+}
+
+fn json_value(v: &ConfigValue) -> serde_json::Value {
+    match v {
+        ConfigValue::Bool(b) => serde_json::Value::Bool(*b),
+        ConfigValue::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => serde_json::json!(*n as i64),
+        ConfigValue::Number(n) => serde_json::json!(n),
+        ConfigValue::String(s) => serde_json::Value::String(s.clone()),
+        ConfigValue::Other => serde_json::Value::Null,
+    }
+}
+
+/// Why `activate` turned the funboxes off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivateFailure {
+    /// A notice: "Current language does not support this funbox mode".
+    Notice(String),
+    /// An error notification.
+    Error(String),
+}
+
+/// The config half of `Funbox.activate()`: the `noJoiningScript` check, the
+/// forced configs, then every `applyConfig`. On failure the caller turns the
+/// funboxes off (`setConfig("funbox", [], { nosave: true })`).
+pub fn activate_config(config: &mut crate::config::Config, joining_script: bool) -> Result<(), ActivateFailure> {
+    let names = config.funbox.clone();
+    let Ok(funboxes) = super::list::get_funboxes(&names) else { return Ok(()) };
+    if funboxes.is_empty() {
+        return Ok(());
+    }
+    if joining_script && funboxes.iter().any(|f| f.has_property(FunboxProperty::NoJoiningScript)) {
+        return Err(ActivateFailure::Notice("Current language does not support this funbox mode".into()));
+    }
+
+    let mut can_set = true;
+    let keys: Vec<String> = match serde_json::to_value(&*config) {
+        Ok(serde_json::Value::Object(m)) => m.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    for key in keys {
+        let value = config.get_json(&key).map(|v| config_value(&v)).unwrap_or(ConfigValue::Other);
+        match super::validation::check_forced_config(&key, &value, &funboxes) {
+            Ok(c) if c.result => continue,
+            Ok(c) => match c.forced_configs.as_deref() {
+                Some([first, ..]) => {
+                    if matches!(key.as_str(), "mode" | "words" | "time" | "punctuation" | "numbers" | "highlightMode") {
+                        config.set_json(&key, json_value(first));
+                    }
+                }
+                _ => {
+                    can_set = false;
+                    break;
+                }
+            },
+            Err(_) => {
+                can_set = false;
+                break;
+            }
+        }
+    }
+    if !can_set {
+        return Err(ActivateFailure::Error(if names.len() > 1 {
+            format!("Failed to activate funboxes {}: no intersecting forced configs. Disabling funbox", names.join(","))
+        } else {
+            format!("Failed to activate funbox {}: no forced configs. Disabling funbox", names.join(","))
+        }));
+    }
+
+    for fb in &funboxes {
+        if !super::functions::implemented_functions(fb.name).contains(&"applyConfig") {
+            continue;
+        }
+        let input = ApplyConfigInput {
+            layout: &config.layout.clone(),
+            keymap_mode: config.keymap_mode.as_str(),
+            custom_layoutfluid: &config.custom_layoutfluid.clone(),
+        };
+        for change in apply_config_changes(fb.name, &input) {
+            config.set_json(change.key, json_value(&change.value));
+        }
+    }
+    Ok(())
+}

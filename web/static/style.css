@@ -129,7 +129,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 /* page grid ---------------------------------------------------------- */
 
 /* core.scss .content-grid (Kevin Powell's layout), used by #app */
-#app, .contentGrid {
+#app, .contentGrid, .content-grid {
   --padding-inline: 2rem;
   --content-max-width: 1536px;
   --breakout-size: calc((calc(var(--content-max-width) + 12rem) - var(--content-max-width)) / 2);
@@ -162,13 +162,14 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 #app > * {
   grid-column: content;
 }
+.content-grid > :not(.breakout, .full-width, .full-width-padding) { grid-column: content; }
 
 /* media-queries-*.scss: content width per breakpoint (media.scss) */
-@media only screen and (max-width: calc(1536px + 5rem)) { #app, .contentGrid { --content-max-width: 1280px; } }
-@media only screen and (max-width: calc(1280px + 5rem)) { #app, .contentGrid { --content-max-width: 1024px; } }
-@media only screen and (max-width: calc(1024px + 5rem)) { #app, .contentGrid { --content-max-width: 768px; } }
-@media only screen and (max-width: calc(768px + 5rem)) { #app, .contentGrid { --content-max-width: 640px; } }
-@media only screen and (max-width: calc(640px + 5rem)) { #app, .contentGrid { --content-max-width: 100%; --padding-inline: 1rem; } }
+@media only screen and (max-width: calc(1536px + 5rem)) { #app, .contentGrid, .content-grid { --content-max-width: 1280px; } }
+@media only screen and (max-width: calc(1280px + 5rem)) { #app, .contentGrid, .content-grid { --content-max-width: 1024px; } }
+@media only screen and (max-width: calc(1024px + 5rem)) { #app, .contentGrid, .content-grid { --content-max-width: 768px; } }
+@media only screen and (max-width: calc(768px + 5rem)) { #app, .contentGrid, .content-grid { --content-max-width: 640px; } }
+@media only screen and (max-width: calc(640px + 5rem)) { #app, .contentGrid, .content-grid { --content-max-width: 100%; --padding-inline: 1rem; } }
 
 /* Header.tsx, Logo.tsx, Nav.tsx */
 #header {
@@ -614,15 +615,47 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
         opacity: 0;
       }
     }
-    .word letter {
+    &:not(.joiningScript) .word letter {
       display: inline-block;
     }
+    /* the letter shrinks into its dot. Joining script letters stay inline
+       (joined, same width, wrapping) and can't be scaled, so their dot shrinks */
     .word.typed letter {
       color: var(--bg-color);
       animation: typedEffectToDust 200ms ease-out 0ms 1 forwards !important;
       &::after {
         animation: typedEffectFadeIn 100ms ease-in 100ms 1 forwards;
         background: var(--c-dot);
+      }
+    }
+    /* the joined letter hides at once; a copy of it shrinks instead, and the
+       dot with it */
+    &.joiningScript .word.typed letter {
+      color: transparent !important;
+      animation: none !important;
+      &::before, &::after { transform: none; translate: -50% -50%; }
+      &::before {
+        content: attr(data-char);
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        white-space: pre;
+        animation: typedEffectToDust 200ms ease-out 0ms 1 forwards;
+      }
+      &::after {
+        animation: typedEffectFadeIn 100ms ease-in 100ms 1 forwards, typedEffectToDust 200ms ease-out 0ms 1 forwards;
+      }
+    }
+    @media (prefers-reduced-motion) {
+      .word.typed letter {
+        animation: none !important;
+        transform: scale(0.4);
+        color: transparent;
+        &::after { animation: none !important; opacity: 1; }
+      }
+      &.joiningScript .word.typed letter {
+        &::before { animation: none; }
+        &::after { scale: 0.4; }
       }
     }
     &:not(.blind) .word letter.incorrect::after {
@@ -860,6 +893,8 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   overflow: visible;
   .wpm { fill: none; stroke: var(--main-color); stroke-width: 3; vector-effect: non-scaling-stroke; }
   .burst { fill: none; stroke: var(--sub-color); stroke-width: 3; vector-effect: non-scaling-stroke; }
+  /* `${theme.main}99`, borderDash [8, 8] */
+  .raw { fill: none; stroke: var(--main-color); stroke-opacity: 0.6; stroke-width: 2; stroke-dasharray: 8 8; vector-effect: non-scaling-stroke; }
 }
 
 /* footer ------------------------------------------------------------- */
@@ -1176,6 +1211,12 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
     flex-wrap: wrap;
     align-content: flex-start;
     width: 100%;
+    /* result-words.ts wordsClass */
+    &.rightToLeftTest { direction: rtl; }
+    &.joiningScript {
+      .word { padding-bottom: 2px; overflow-wrap: anywhere; }
+      letter { display: inline; }
+    }
   }
   .word {
     position: relative;
@@ -1948,6 +1989,8 @@ a {
   .modalSmall { font-size: 0.75rem; line-height: 1rem; }
   .modalInputs { display: grid; gap: 0.5rem; }
   .modalLabel { display: grid; width: 100%; grid-template-columns: 1fr 2fr; align-items: center; gap: 0.5rem; color: var(--sub-color); }
+  /* max-w-2xl */
+  &.wide { max-width: 42rem; }
 }
 @media (min-width: 721px) { .modal.simpleModal { padding: 2rem; } }
 
@@ -2008,10 +2051,11 @@ a {
 
 /* AnimatedModal.tsx (shared shell) */
 .animatedModalWrapper { display: flex; align-items: center; justify-content: center; }
+/* max-w-md, which a modal's own max-w-* class replaces (tailwind-merge) */
+:where(.modal.animatedModal) { max-width: 28rem; }
 .modal.animatedModal {
   height: max-content;
   max-height: 100%;
-  max-width: 28rem;
   gap: 1rem;
   overflow: auto;
   border-radius: calc(var(--roundness) * 2);
@@ -2096,6 +2140,19 @@ a {
   .mcGroup { display: grid; gap: 0.5rem; }
   .separatorLine { height: 0.25rem; width: 100%; border-radius: var(--roundness); background: var(--sub-alt-color); }
 }
+
+/* test.scss: right-to-left languages */
+#words.rightToLeftTest { direction: rtl; }
+#words.joiningScript {
+  .word {
+    overflow-wrap: anywhere;
+    padding-bottom: 0.05em; /* compensate for letter border */
+    letter { display: inline; }
+  }
+  .beforeNewline { border-top: unset; padding-bottom: 0.05em; }
+}
+/* Word.tsx: letters run in the word's direction, so the caret can rely on it */
+#words .word.\[unicode-bidi\:bidi-override\] { unicode-bidi: bidi-override; }
 
 /* test.scss: tape mode */
 #words.tape {
@@ -2411,6 +2468,7 @@ button[aria-label][data-balloon-pos] { overflow: visible; }
 }
 
 /* Nav.tsx account button, User.tsx, AccountMenu.tsx */
+#header .navAccount { height: 100%; }
 #header .accountButtonAndMenu { position: relative; height: 100%; }
 #header .nav .navButton.accountButton { aspect-ratio: auto; height: 100%; }
 .accountButton {
@@ -2614,3 +2672,36 @@ a[data-ui-element="button"] { text-decoration: none; }
 #AlertsModal h3 { margin: 0; font-weight: inherit; }
 .navButton.relative { position: relative; }
 .notificationBubble.fromCorner { top: 0; right: 0; margin: 0.375em; }
+
+/* Tailwind theme: animate-[loader] */
+@keyframes loader {
+  0% { transform: translate(-100%) scaleX(0); }
+  50% { transform: translate(0) scaleX(1); }
+  to { transform: translate(100%) scaleX(0); }
+}
+
+/* Setting.tsx: the deep link button beside each title, and the deep linked
+   setting's ring flash */
+#pageSettings {
+  .settingTitleRow {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .settingTitleRow .deepLink {
+    margin: -0.5rem;
+    padding: 0.5rem;
+    opacity: 0;
+  }
+  .setting:hover .settingTitleRow .deepLink,
+  .settingTitleRow .deepLink:focus-visible {
+    opacity: 1;
+  }
+}
+.settings-highlight {
+  animation: ring-flash 4s ease-in forwards;
+}
+@keyframes ring-flash {
+  0% { box-shadow: 0 0 0 var(--em-spacing) var(--main-color); }
+  100% { box-shadow: 0 0 0 var(--em-spacing) transparent; }
+}

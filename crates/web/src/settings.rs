@@ -60,6 +60,56 @@ fn fa(icon: &str) -> impl IntoView + use<> {
     view! { <i class=class></i> }
 }
 
+/// `linkToSetting`: the settings page url that highlights `key`.
+fn link_to_setting(origin: &str, key: &str) -> String {
+    format!("{origin}/settings?highlight={}", engine::strings::encode_uri_component(key))
+}
+
+/// The `?highlight=` param of a settings url's search.
+fn highlight_param(search: &str) -> Option<String> {
+    search.trim_start_matches('?').split('&').find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        (k == "highlight" && !v.is_empty())
+            .then(|| engine::strings::decode_uri_component(v))
+    })
+}
+
+/// `DeepLinkButton`: show the setting's link in the url (no history entry)
+/// and copy it.
+fn copy_setting_link(ui: Ui, key: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let origin = w.location().origin().unwrap_or_default();
+    let link = link_to_setting(&origin, key);
+    if let Ok(history) = w.history() {
+        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&link));
+    }
+    let promise = w.navigator().clipboard().write_text(&link);
+    leptos::task::spawn_local(async move {
+        match wasm_bindgen_futures::JsFuture::from(promise).await {
+            Ok(_) => ui.notify_success("Link copied to clipboard".into()),
+            Err(_) => ui.notify_error("Failed to copy to clipboard".into()),
+        }
+    });
+}
+
+/// The deep linked setting: after the page fades in, scroll it to the
+/// middle and flash its ring.
+fn highlight_linked_setting() {
+    let Some(w) = web_sys::window() else { return };
+    let Some(key) = highlight_param(&w.location().search().unwrap_or_default()) else { return };
+    let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let selector = format!("[data-setting-key=\"{}\"]", key.replace(['"', '\\'], ""));
+        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(&selector).ok().flatten()) {
+            let opts = web_sys::ScrollIntoViewOptions::new();
+            opts.set_block(web_sys::ScrollLogicalPosition::Center);
+            el.scroll_into_view_with_scroll_into_view_options(&opts);
+            let _ = el.class_list().add_1("settings-highlight");
+        }
+    });
+    use wasm_bindgen::JsCast;
+    let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 250);
+}
+
 /// Upstream's setting row (`Setting.tsx`): title with icon, then description
 /// and inputs side by side, then optional full-width inputs.
 #[allow(clippy::too_many_arguments)]
@@ -74,13 +124,24 @@ fn setting_row(
     haystack: String,
 ) -> impl IntoView {
     let has_inputs = inputs.is_some();
+    let link_key = key.clone();
     let visible = move || {
         let q = search.get().to_lowercase();
         q.trim().is_empty() || q.split_whitespace().all(|w| haystack.contains(w))
     };
     view! {
         <div class="setting" class:hidden=move || !visible() data-setting-key=key>
-            <h3 class="settingTitle">{fa(&icon)}<span>{title}</span></h3>
+            <div class="settingTitleRow">
+                <h3 class="settingTitle">{fa(&icon)}<span>{title}</span></h3>
+                <button type="button" class="textButton deepLink" aria-label="Copy link to this setting"
+                    on:click=move |_| {
+                        if let Some(ui) = crate::controller::ui() {
+                            copy_setting_link(ui, &link_key);
+                        }
+                    }>
+                    <i class="fa-link fas fa-fw"></i>
+                </button>
+            </div>
             <div class="settingGrid" class:noInputs=!has_inputs>
                 <div class="settingDescription">{description}</div>
                 {inputs.map(|i| view! { <div class="settingInputs">{i}</div> })}
@@ -93,6 +154,7 @@ fn setting_row(
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
+    highlight_linked_setting();
     let built = Memo::new(move |_| commandline::build(&ui.config.get()));
     let search = RwSignal::new(String::new());
     let searching = move || !search.get().trim().is_empty();
@@ -801,7 +863,7 @@ pub fn SettingsPage() -> impl IntoView {
                 ])}
                 {section("hide elements", "hideElements", vec![
                     auto("showKeyTips", false), auto("showOutOfFocusWarning", false), auto("capsLockWarning", false),
-                    auto("showAverage", false), auto("ads", false),
+                    auto("showAverage", false),
                 ])}
                 {section("danger zone", "dangerZone", vec![
                     import_export_row(),
@@ -810,7 +872,7 @@ pub fn SettingsPage() -> impl IntoView {
                         "open", |ui| ui.notify("This port sets no cookies".into())),
                     danger_row("theRest", "the rest", "fa-sliders-h",
                         "Niche settings that only affect minor functionality. Most people will never need to touch these.",
-                        "open", |ui| ui.notify("Not ported yet".into())),
+                        "open", |_| crate::the_rest::show()),
                     reset_row(),
                 ])}
             </div>
@@ -835,4 +897,19 @@ fn hex_lightness(hex: &str) -> f64 {
     let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
     let l = (r.max(g).max(b) + r.min(g).min(b)) / 2.0;
     engine::js::to_fixed(l * 100.0, 1).parse().unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_links_round_trip() {
+        let link = link_to_setting("https://monkeytype.com", "paceCaret");
+        assert_eq!(link, "https://monkeytype.com/settings?highlight=paceCaret");
+        assert_eq!(highlight_param("?highlight=paceCaret").as_deref(), Some("paceCaret"));
+        assert_eq!(highlight_param("?a=1&highlight=custom%20x").as_deref(), Some("custom x"));
+        assert_eq!(highlight_param("?highlight="), None);
+        assert_eq!(highlight_param(""), None);
+    }
 }

@@ -96,7 +96,10 @@ pub fn init_after_account() {
             s.fetched_at.set_value(f64::NEG_INFINITY);
         });
     }
-    leptos::task::spawn_local(load_psas());
+    // psa.tsx init(): on every auth state change; signed out from the start
+    if !crate::account::get().is_some_and(|a| a.loading.get_untracked()) {
+        on_auth_change(false);
+    }
     // flushDebounceStrategy maxWait: 5 minutes
     let cb = wasm_bindgen::closure::Closure::<dyn Fn()>::new(flush);
     if let Some(w) = web_sys::window() {
@@ -114,15 +117,20 @@ pub fn show() {
     }
 }
 
-/// `elements/psa.tsx` `show()`: the PSAs with their date placeholders filled in.
+/// `elements/psa.tsx` `show()`: the PSAs with their date placeholders filled
+/// in, for the alerts list (`addPsa` appends) and the banners.
 async fn load_psas() {
     let (status, body) = call("GET", "/psas", None).await;
+    if status == 500 || status == 503 {
+        crate::banners::show_server_down(status);
+        return;
+    }
     if status != 200 {
         return;
     }
     let Some(s) = state() else { return };
     let list = body["data"].as_array().cloned().unwrap_or_default();
-    let psas = list
+    let psas: Vec<(String, String, i64, bool)> = list
         .iter()
         .map(|p| {
             let mut message = p["message"].as_str().unwrap_or_default().to_string();
@@ -134,10 +142,25 @@ async fn load_psas() {
                     .replacen("{dateNoTime}", &crate::account_page::date_format(date, "dd MMM yyyy"), 1)
                     .replacen("{date}", &crate::account_page::date_format(date, "dd MMM yyyy HH:mm"), 1);
             }
-            (message, p["level"].as_i64().unwrap_or(-1))
+            let id = p["_id"].as_str().unwrap_or_default().to_string();
+            (id, message, p["level"].as_i64().unwrap_or(-1), p["sticky"].as_bool().unwrap_or(false))
         })
         .collect();
-    s.psas.set(psas);
+    s.psas.update(|v| v.extend(psas.iter().map(|(_, m, l, _)| (m.clone(), *l))));
+    crate::banners::show_psas(&psas);
+}
+
+thread_local! {
+    /// The last auth state the PSAs were shown for (`getAuthState()`).
+    static AUTH_STATE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The auth state is known (signed in or out): show the PSAs when it changed.
+pub fn on_auth_change(signed_in: bool) {
+    if AUTH_STATE.with(|a| a.replace(Some(signed_in))) == Some(signed_in) {
+        return;
+    }
+    leptos::task::spawn_local(load_psas());
 }
 
 /// The inbox query: refetched when older than 5 minutes (`staleTime`).
@@ -266,9 +289,6 @@ fn claim_rewards(rewards: &[Value]) {
     if let Some(a) = crate::account::get() {
         a.user.update(|u| {
             let Some(u) = u else { return };
-            if xp > 0.0 {
-                u["xp"] = json!(u["xp"].as_f64().unwrap_or(0.0) + xp);
-            }
             for b in &badges {
                 if !u["inventory"].is_object() {
                     u["inventory"] = json!({ "badges": [] });
@@ -281,6 +301,9 @@ fn claim_rewards(rewards: &[Value]) {
                 }
             }
         });
+    }
+    if xp > 0.0 {
+        crate::account::add_xp(xp, None);
     }
     if !badge_names.is_empty()
         && let Some(ui) = ui()
@@ -448,6 +471,24 @@ fn Psas() -> impl IntoView {
     section(h3("fa-bullhorn", "Announcements").into_any(), body)
 }
 
+/// `copyDetails`: copies, then says so in a browser alert.
+fn copy_details(text: String) {
+    let Some(w) = web_sys::window() else { return };
+    let promise = w.navigator().clipboard().write_text(&text);
+    leptos::task::spawn_local(async move {
+        let message = match wasm_bindgen_futures::JsFuture::from(promise).await {
+            Ok(_) => "Copied notification details to clipboard.",
+            Err(e) => {
+                web_sys::console::error_2(&"Failed to copy notification details:".into(), &e);
+                "Failed to copy notification details."
+            }
+        };
+        if let Some(w) = web_sys::window() {
+            let _ = w.alert_with_message(message);
+        }
+    });
+}
+
 #[component]
 fn NotificationHistory() -> impl IntoView {
     let ui = use_context::<Ui>().unwrap();
@@ -459,13 +500,23 @@ fn NotificationHistory() -> impl IntoView {
             }
             view! {
                 <div class="flex w-full flex-col content-start gap-4 place-self-start">
-                    {history.into_iter().rev().map(|(title, message, level)| {
-                        let bar = match level { 2 => "bg-error", 1 => "bg-main", _ => "bg-sub" };
+                    {history.into_iter().rev().map(|entry| {
+                        let bar = match entry.level { 2 => "bg-error", 1 => "bg-main", _ => "bg-sub" };
+                        let copy = entry.details.is_some().then(|| {
+                            let text = entry.details_json();
+                            view! {
+                                <button type="button" class=button_class(Variant::Text, false, false, "") aria-label="Copy details to clipboard" data-balloon-pos="left"
+                                    on:click=move |_| copy_details(text.clone())>
+                                    <i class="fa-clipboard fas fa-fw"></i>
+                                </button>
+                            }
+                        });
+                        let (title, message) = (entry.title, entry.message);
                         view! {
                             <div class="grid h-min w-full grid-cols-[0.25rem_auto_max-content] gap-x-2 gap-y-1 [&_.buttons]:opacity-0 focus-within:[&_.buttons]:opacity-100 hover:[&_.buttons]:opacity-100">
                                 <div class=cn(&["row-span-2 h-full w-1 rounded-sm transition-colors duration-125", bar])></div>
                                 <div class="text-xs text-sub">{title}</div>
-                                <div class="buttons row-span-2 grid content-center gap-2 transition-opacity duration-125"></div>
+                                <div class="buttons row-span-2 grid content-center gap-2 transition-opacity duration-125">{copy}</div>
                                 <div class="text-xs wrap-break-word text-text">{message}</div>
                             </div>
                         }

@@ -16,7 +16,7 @@ const REASONS: [&str; 4] = ["Inappropriate name", "Inappropriate bio", "Inapprop
 
 /// `ReportUserCommentSchema`: `string().regex(/^([.]|[^/<>])+$/).max(250)
 /// .optional().or(string().length(0))`.
-fn check_comment(comment: Option<&Value>, errors: &mut Vec<String>) {
+pub(crate) fn check_comment(comment: Option<&Value>, errors: &mut Vec<String>) {
     match comment {
         None => {}
         Some(Value::String(s)) if s.is_empty() => {}
@@ -81,11 +81,25 @@ pub async fn report_user(State(state): State<Arc<AppState>>, auth: Auth, Body(bo
     let (content_id, reason, comment) = parse(&body)?;
     let max_reports = reporting["maxReports"].as_i64().unwrap_or(0);
     let content_report_limit = reporting["contentReportLimit"].as_i64().unwrap_or(0);
-
-    // createReport
     if content_id == auth.uid {
         return Err(ApiError::new(400, "You cannot report yourself."));
     }
+    create_report(&conn, "user", &auth.uid, &content_id, &reason, &comment, max_reports, content_report_limit)?;
+    Result::Ok(Ok("User reported", Value::Null))
+}
+
+/// `ReportDAL.createReport`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_report(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    uid: &str,
+    content_id: &str,
+    reason: &str,
+    comment: &str,
+    max_reports: i64,
+    content_report_limit: i64,
+) -> Result<(), ApiError> {
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM reports", [], |r| r.get(0))?;
     if count >= max_reports {
         return Err(ApiError::new(
@@ -100,12 +114,12 @@ pub async fn report_user(State(state): State<Arc<AppState>>, auth: Auth, Body(bo
     if reporters.len() as i64 >= content_report_limit {
         return Err(ApiError::new(409, "A report limit for this content has been reached."));
     }
-    if reporters.contains(&auth.uid) {
+    if reporters.iter().any(|r| r == uid) {
         return Err(ApiError::new(409, "You have already reported this content."));
     }
     conn.execute(
-        "INSERT INTO reports (id, type, timestamp, uid, content_id, reason, comment) VALUES (?1, 'user', ?2, ?3, ?4, ?5, ?6)",
-        params![crate::inbox::uuid_v4(), now_ms() as i64, auth.uid, content_id, reason, comment],
+        "INSERT INTO reports (id, type, timestamp, uid, content_id, reason, comment) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![crate::inbox::uuid_v4(), kind, now_ms() as i64, uid, content_id, reason, comment],
     )?;
-    Result::Ok(Ok("User reported", Value::Null))
+    Result::Ok(())
 }

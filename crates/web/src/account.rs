@@ -145,11 +145,6 @@ fn message(body: &Value) -> String {
     body["message"].as_str().unwrap_or("Unknown error").to_string()
 }
 
-/// `createErrorMessage` with a response: "<prefix>: <message>".
-fn response_error(prefix: &str, body: &Value) -> String {
-    format!("{prefix}: {}", message(body))
-}
-
 /// Boot: restore the session if a token was kept.
 pub fn init() {
     if token().is_some() {
@@ -160,38 +155,89 @@ pub fn init() {
     }
 }
 
-/// `session-data.ts` `getDataAndInit`: the user and their config.
+/// `session-data.ts` `getDataAndInit`: the user and their config, as the
+/// user data loading step (`waitForUserData` in `router/routes.ts`).
 async fn load_user_data(after_sign_in: bool) {
     let Some(account) = get() else { return };
     account.loading.set(true);
-    let ((user_status, user), (config_status, config)) = futures_join(call("GET", "/users", None), call("GET", "/configs", None)).await;
-    if user_status == 401 || user_status == 404 {
-        // the session ended (signed out elsewhere, or the account is gone)
-        clear_token();
-        signed_out(account);
-        if user_status == 404 && let Some(ui) = ui() {
-            ui.notify_error(message(&user));
+    // one bar for the download and the page it lands on
+    let landing = if after_sign_in { Some(Page::Account) } else { crate::controller::boot_page() };
+    let landing_steps = landing.map(crate::loading_page::route_steps).unwrap_or(0);
+    crate::loading_page::plan(1 + landing_steps);
+    // (status, the failed response) of a failed download
+    let failure: std::rc::Rc<std::cell::RefCell<Option<(u16, String)>>> = Default::default();
+    let failed = failure.clone();
+    let download = async move {
+        let ((user_status, user), (config_status, config)) =
+            futures_join(call("GET", "/users", None), call("GET", "/configs", None)).await;
+        if user_status == 401 || user_status == 404 {
+            // the session ended (signed out elsewhere, or the account is gone)
+            clear_token();
+            signed_out(account);
+            if user_status == 404 && let Some(ui) = ui() {
+                ui.notify_error(message(&user));
+            }
+            return Ok(false);
         }
-        return;
-    }
-    if user_status != 200 || config_status != 200 {
-        account.loading.set(false);
-        if let Some(ui) = ui() {
-            let failed = if user_status != 200 { &user } else { &config };
-            ui.notify_error(response_error("Failed to load user data", failed));
+        if user_status != 200 || config_status != 200 {
+            let (status, body) = if user_status != 200 { (user_status, &user) } else { (config_status, &config) };
+            let reason = message(body);
+            *failed.borrow_mut() = Some((status, reason.clone()));
+            return Err(reason);
         }
-        return;
-    }
-    account.results.set(None);
-    account.user.set(Some(user["data"].clone()));
-    crate::controller::set_authenticated(true);
-    leptos::task::spawn_local(crate::tags::load_presets());
-    // RemoteConfig.applyFromServer: the server's config, or the defaults
-    crate::controller::apply_remote_config(&config["data"]);
+        account.results.set(None);
+        account.user.set(Some(user["data"].clone()));
+        crate::controller::set_authenticated(true);
+        leptos::task::spawn_local(crate::tags::load_presets());
+        // RemoteConfig.applyFromServer: the server's config, or the defaults
+        crate::controller::apply_remote_config(&config["data"]);
+        Ok(true)
+    };
+    let mut signed_in = false;
+    let result = crate::loading_page::run_step(&crate::loading_page::USER_DATA, async {
+        signed_in = download.await?;
+        Ok(())
+    })
+    .await;
     account.loading.set(false);
+    if let Err(message) = result {
+        // userDataHint: the sign in worked, our server didn't
+        let status = failure.borrow().as_ref().map(|(s, _)| *s).unwrap_or(500);
+        let hint = if status == 429 {
+            "You're signed in, but our server got too many requests.\nWait a minute before retrying (refreshing to restart a test causes this - use tab instead)."
+        } else {
+            "You're signed in, but your account data couldn't be loaded from our server."
+        };
+        let detail = failure.borrow_mut().take().map(|(_, reason)| reason).unwrap_or(message);
+        crate::loading_page::fail(
+            crate::loading_page::LoadError {
+                message: hint.into(),
+                detail: Some(detail),
+                icon: Some("fa-exclamation-triangle"),
+                fallback: Some("Continue signed out"),
+            },
+            move || leptos::task::spawn_local(load_user_data(after_sign_in)),
+            // a failed load needn't block the site
+            Some(std::rc::Rc::new(move || {
+                clear_token();
+                signed_out(account);
+                crate::loading_page::clear_error();
+                crate::controller::show_page(crate::controller::current_page());
+            })),
+        );
+        return;
+    }
+    if !signed_in {
+        crate::loading_page::finish(false);
+        return;
+    }
+    crate::last_result::on_user_loaded();
     if after_sign_in {
         crate::controller::show_page(Page::Account);
+    } else if crate::controller::boot_page().is_none() {
+        crate::loading_page::navigate(crate::controller::current_page());
     }
+    // else boot shows its first page next, which runs its step under this plan
 }
 
 /// `Promise.all` for two futures.
@@ -328,7 +374,7 @@ pub fn queue_config_changes(changes: serde_json::Map<String, Value>) {
             let (status, body) = call("PATCH", "/configs", Some(&Value::Object(changes))).await;
             account.spinner.set(false);
             if status != 200 && let Some(ui) = ui() {
-                ui.notify_error(response_error("Failed to save config", &body));
+                ui.notify_response_error("Failed to save config", status, &body);
             }
         });
     });
@@ -337,26 +383,47 @@ pub fn queue_config_changes(changes: serde_json::Map<String, Value>) {
     }
 }
 
+/// `getLocalPB` for the current settings (reactive): the PB's speed and accuracy.
+pub fn local_pb_for(c: &engine::config::Config, mode2: &str) -> Option<(f64, f64)> {
+    let account = get()?;
+    let mode = serde_json::to_value(c.mode).ok()?.as_str()?.to_string();
+    let filter = engine::results_query::SettingsFilter {
+        mode: &mode,
+        mode2,
+        punctuation: c.punctuation,
+        numbers: c.numbers,
+        language: &c.language,
+        difficulty: c.difficulty.as_str(),
+        lazy_mode: c.lazy_mode,
+        tag_ids: &[],
+    };
+    account.user.with(|u| {
+        let pb = engine::results_query::local_pb(&u.as_ref()?["personalBests"], &filter, &c.funbox)?;
+        Some((pb["wpm"].as_f64().unwrap_or(0.0), pb["acc"].as_f64().unwrap_or(0.0)))
+    })
+}
+
 /// `getLocalPB`: the user's saved PB for this result's settings.
 pub fn local_pb(r: &engine::result::CompletedResult) -> Option<Value> {
     let account = get()?;
-    let mode = serde_json::to_value(r.mode).ok()?;
-    let mode = mode.as_str()?.to_string();
-    account.user.with_untracked(|u| {
-        let list = u.as_ref()?["personalBests"][&mode][&r.mode2].as_array()?.clone();
-        let flag = |pb: &Value, k: &str| pb[k].as_bool().unwrap_or(false);
-        list.into_iter().find(|pb| {
-            flag(pb, "punctuation") == r.punctuation
-                && flag(pb, "numbers") == r.numbers
-                && pb["language"] == r.language.as_str()
-                && pb["difficulty"] == r.difficulty.as_str()
-                && flag(pb, "lazyMode") == r.lazy_mode
-        })
-    })
+    let mode = serde_json::to_value(r.mode).ok()?.as_str()?.to_string();
+    let filter = engine::results_query::SettingsFilter {
+        mode: &mode,
+        mode2: &r.mode2,
+        punctuation: r.punctuation,
+        numbers: r.numbers,
+        language: &r.language,
+        difficulty: r.difficulty.as_str(),
+        lazy_mode: r.lazy_mode,
+        tag_ids: &[],
+    };
+    account.user.with_untracked(|u| engine::results_query::local_pb(&u.as_ref()?["personalBests"], &filter, &r.funbox).cloned())
 }
 
 thread_local! {
     static RETRY_EVENT: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+    /// Whether the saved result had a local PB to beat (`getLocalPB`).
+    static HAD_LOCAL_PB: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `saveResult(completedEvent, isRetrying)`.
@@ -369,6 +436,7 @@ pub fn save_result(result: &engine::result::CompletedResult, result_saving: bool
     let Some(uid) = get().and_then(|a| a.user.with_untracked(|u| u.as_ref().and_then(|u| u["uid"].as_str().map(String::from)))) else {
         return;
     };
+    HAD_LOCAL_PB.with(|h| h.set(local_pb(result).is_some()));
     let event = result.to_signed_event(&uid);
     send_result(event, false);
 }
@@ -388,6 +456,23 @@ pub fn retry_saving_result() {
     send_result(event, true);
 }
 
+/// The friendlier messages `saveResult` swaps in for stale clients.
+fn save_error_message(message: &str) -> String {
+    if message == "Old key data format" {
+        return "Old key data format. Please refresh the page to download the new update. If the problem persists, please contact support.".into();
+    }
+    // /"result\..+" is (not allowed|required)/i
+    let lower = message.to_lowercase();
+    let schema = lower.match_indices("\"result.").any(|(i, _)| {
+        let rest = &lower[i + 8..];
+        rest.char_indices().skip(1).any(|(j, _)| rest[j..].starts_with("\" is not allowed") || rest[j..].starts_with("\" is required"))
+    });
+    if schema {
+        return "Looks like your result data is using an incorrect schema. Please refresh the page to download the new update. If the problem persists, please contact support.".into();
+    }
+    message.to_string()
+}
+
 fn send_result(event: Value, is_retrying: bool) {
     let (Some(ui), Some(account)) = (ui(), get()) else { return };
     account.spinner.set(true);
@@ -402,16 +487,18 @@ fn send_result(event: Value, is_retrying: bool) {
                     RETRY_EVENT.with(|r| *r.borrow_mut() = Some(event));
                 }
             }
-            let mut msg = message(&body);
-            if msg == "Old key data format" {
-                msg = "Old key data format. Please refresh the page to download the new update. If the problem persists, please contact support.".into();
-            }
-            ui.notify_error(format!("Failed to save result: {msg}"));
+            let mut body = body;
+            body["message"] = save_error_message(&message(&body)).into();
+            ui.notify_response_error("Failed to save result", status, &body);
             return;
         }
         let data = &body["data"];
         let is_pb = data["isPb"].as_bool() == Some(true);
         if is_pb {
+            // a new pb over an older one
+            if HAD_LOCAL_PB.with(Cell::get) {
+                crate::confetti::show(crate::controller::is_slow_timer());
+            }
             // setCrownType("normal"): the pending crown's text stays
             ui.crown.update(|c| match c {
                 Some(c) => c.kind = CrownKind::Normal,
@@ -429,6 +516,7 @@ fn send_result(event: Value, is_retrying: bool) {
             }
         }
         ui.can_retry_saving.set(false);
+        ui.daily_lb_rank.set(data["dailyLeaderboardRank"].as_i64());
         RETRY_EVENT.with(|r| *r.borrow_mut() = None);
         if is_retrying {
             ui.notify_success("Result saved".into());
@@ -436,10 +524,29 @@ fn send_result(event: Value, is_retrying: bool) {
         if let Some(t) = crate::tags::state() {
             t.result_id.set(data["insertedId"].as_str().unwrap_or_default().to_string());
         }
-        // saveLocalResult: refresh the user (xp, pbs, tags, stats) and the results
+        // saveLocalResult: addXp, then refresh the user (pbs, tags, stats) and the results
+        if let Some(xp) = data["xp"].as_f64() {
+            add_xp(xp, Some(data["xpBreakdown"].clone()).filter(|b| b.is_object()));
+        }
         refresh_user().await;
         account.results.set(None);
     });
+}
+
+/// `addXp`: into the user data, animated by the XP bar.
+pub fn add_xp(xp: f64, breakdown: Option<Value>) {
+    let Some(account) = get() else { return };
+    let mut resulting = None;
+    account.user.update(|u| {
+        if let Some(u) = u {
+            let total = u["xp"].as_f64().unwrap_or(0.0) + xp;
+            u["xp"] = json!(total);
+            resulting = Some(total);
+        }
+    });
+    if let Some(total) = resulting {
+        crate::xp_bar::show(xp, total, breakdown);
+    }
 }
 
 /// Re-downloads the user (xp, pbs, tags, stats).
@@ -472,7 +579,7 @@ pub struct Crown {
 /// confirms the PB.
 /// `getPbEligibility(...).value`: whether the result may be a PB.
 pub fn pb_eligible(r: &engine::result::CompletedResult) -> bool {
-    let funboxes_ok = r.funbox.is_empty() || engine::funbox::get_funboxes(&r.funbox).is_ok_and(|f| f.iter().all(|f| f.can_get_pb));
+    let funboxes_ok = engine::funbox::can_get_pb(&r.funbox);
     r.mode != engine::config::Mode::Quote && funboxes_ok && !(r.stop_on_letter && r.acc < 100.0) && !r.bailed_out
 }
 
@@ -480,7 +587,7 @@ pub fn initial_crown(r: &engine::result::CompletedResult, dont_save: bool, fmt: 
     if r.mode == engine::config::Mode::Quote || dont_save {
         return None;
     }
-    let funboxes_ok = r.funbox.is_empty() || engine::funbox::get_funboxes(&r.funbox).is_ok_and(|f| f.iter().all(|f| f.can_get_pb));
+    let funboxes_ok = engine::funbox::can_get_pb(&r.funbox);
     let reason = if !funboxes_ok {
         Some("funbox")
     } else if r.stop_on_letter && r.acc < 100.0 {
@@ -565,6 +672,7 @@ pub fn NavAccount() -> impl IntoView {
                 </button>
             }
         >
+            <div class="navAccount">
             <div class="accountButtonAndMenu" class:open=move || menu_open.get()>
                 <button class="textButton navButton accountButton" data-nav-item="account"
                     on:click=move |e: ev::MouseEvent| {
@@ -585,10 +693,10 @@ pub fn NavAccount() -> impl IntoView {
                             </Show>
                         </div>
                         <div class="name">{move || account.user.with(|u| u.as_ref().and_then(|u| u["name"].as_str().map(String::from)).unwrap_or_default())}</div>
-                        <div class="level" data-ui-element="userLevel">{move || account.user.with(|u| u.as_ref().map(level).unwrap_or(1.0))}</div>
+                        <div class="level" data-ui-element="userLevel">{crate::xp_bar::animated_level}</div>
                     </div>
                 </button>
-                <div class="accountMenu" class:focusHidden=move || ui.test_active.get() data-ui-element="accountMenu">
+                <div class="accountMenu" class:focusHidden=move || ui.focus_mode.get() data-ui-element="accountMenu">
                     <div class="spacer"></div>
                     <div class="menu" data-ui-element="accountMenu">
                         {menu_button("User stats", "fa-chart-line", || crate::controller::show_page(Page::Account))}
@@ -608,6 +716,10 @@ pub fn NavAccount() -> impl IntoView {
                         {menu_button("Sign out", "fa-sign-out-alt", sign_out)}
                     </div>
                 </div>
+            </div>
+            <div class="relative">
+                <crate::xp_bar::AccountXpBar/>
+            </div>
             </div>
         </Show>
     }
@@ -985,5 +1097,20 @@ pub fn LoginPage() -> impl IntoView {
                 <Login/>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod save_error_tests {
+    use super::save_error_message;
+
+    #[test]
+    fn stale_clients_are_told_to_refresh() {
+        assert!(save_error_message("Old key data format").starts_with("Old key data format. Please refresh"));
+        assert!(save_error_message("\"result.foo\" is not allowed").starts_with("Looks like your result data"));
+        assert!(save_error_message("\"Result.a.b\" IS REQUIRED").starts_with("Looks like your result data"));
+        // the key needs at least one character
+        assert_eq!(save_error_message("\"result.\" is required"), "\"result.\" is required");
+        assert_eq!(save_error_message("Missing key data"), "Missing key data");
     }
 }

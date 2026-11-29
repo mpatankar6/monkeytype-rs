@@ -15,6 +15,7 @@ pub mod leaderboards;
 pub mod presets;
 pub mod psas;
 pub mod public;
+pub mod quotes;
 pub mod reports;
 pub mod results;
 pub mod rewards;
@@ -36,12 +37,14 @@ pub struct AppState {
     /// `GET /configuration`: monkeytype.com's live configuration with the
     /// features this server does not provide switched off.
     pub configuration: Value,
+    /// The web app's `quotes/` folder, for the submissions' duplicate check.
+    pub quotes_dir: Option<PathBuf>,
 }
 
 impl AppState {
     pub fn new(db: db::Db) -> Self {
         let configuration = serde_json::from_str(include_str!("configuration.json")).expect("configuration.json");
-        Self { db, configuration }
+        Self { db, configuration, quotes_dir: None }
     }
 
     /// `configuration.users.xp`.
@@ -110,6 +113,13 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/users/friends", get(connections::get_friends))
         .route("/users/inbox", get(inbox::get).patch(inbox::update))
         .route("/users/report", post(reports::report_user))
+        .route("/users/favoriteQuotes", get(quotes::get_favorites).post(quotes::add_favorite).delete(quotes::remove_favorite))
+        .route("/quotes/rating", get(quotes::get_rating).post(quotes::submit_rating))
+        .route("/quotes/report", post(quotes::report))
+        .route("/quotes", get(quotes::get_submissions).post(quotes::add))
+        .route("/quotes/approve", post(quotes::approve))
+        .route("/quotes/reject", post(quotes::reject))
+        .route("/quotes/isSubmissionEnabled", get(quotes::is_submission_enabled))
         .route("/users/checkName/{name}", get(users::check_name))
         .route("/users/personalBests", get(users::personal_bests).delete(account::clear_pbs))
         .route("/users/customThemes", get(custom_themes::get).post(custom_themes::add).patch(custom_themes::edit).delete(custom_themes::remove))
@@ -155,7 +165,9 @@ pub fn app(state: Arc<AppState>, dist: &Path) -> Router {
 /// Serves until the process is stopped.
 pub async fn serve(dist: PathBuf, addr: SocketAddr, db_path: PathBuf) -> std::io::Result<()> {
     let db = db::Db::open(&db_path).map_err(std::io::Error::other)?;
-    let state = Arc::new(AppState::new(db));
+    let mut state = AppState::new(db);
+    state.quotes_dir = Some(dist.join("quotes"));
+    let state = Arc::new(state);
     tokio::spawn(leaderboards::update_job(state.clone()));
     tokio::spawn(rewards::reward_job(state.clone()));
     let listener = tokio::net::TcpListener::bind(addr).await?;

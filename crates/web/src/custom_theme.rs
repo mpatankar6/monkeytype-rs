@@ -246,10 +246,29 @@ fn show_share_modal() {
                 if wasm_bindgen_futures::JsFuture::from(promise).await.is_ok() {
                     notify("success", "URL Copied to clipboard".into());
                 } else {
-                    notify("notice", "Looks like we couldn't copy the link straight to your clipboard. Please copy it manually.".into());
+                    if let Some(ui) = ui() {
+                        ui.notify_with("Looks like we couldn't copy the link straight to your clipboard. Please copy it manually.".into(), 0, None, 5000);
+                    }
+                    // then the link in a modal to copy by hand
+                    let _ = leptos::prelude::set_timeout(move || show_url_modal(link), std::time::Duration::from_millis(250));
                 }
             });
         }),
+    });
+}
+
+/// The share fallback: "Custom theme URL", the link in a textarea.
+fn show_url_modal(link: String) {
+    crate::simple_modal::show(SimpleModalConfig {
+        title: "Custom theme URL".into(),
+        text: None,
+        inputs: vec![SimpleInput { label: None, placeholder: "URL".into(), init: link, kind: crate::simple_modal::InputKind::Textarea }],
+        button_text: String::new(),
+        live: None,
+        note_html: None,
+        check: None,
+        valid: None,
+        on_submit: Arc::new(|_| {}),
     });
 }
 

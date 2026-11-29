@@ -14,14 +14,20 @@ pub struct Wordset {
     pub words: Vec<String>,
     pub ordered_index: usize,
     pub shuffled_indexes: Vec<usize>,
+    /// `PseudolangWordGenerator extends Wordset`: random words come from its
+    /// ngrams and the length is `Infinity`.
+    pub pseudolang: Option<Box<crate::funbox::pseudolang::PseudolangWordGenerator>>,
 }
 
 impl Wordset {
     pub fn new(words: Vec<String>) -> Self {
-        Self { words, ordered_index: 0, shuffled_indexes: Vec::new() }
+        Self { words, ordered_index: 0, shuffled_indexes: Vec::new(), pseudolang: None }
     }
 
     pub fn len(&self) -> usize {
+        if self.pseudolang.is_some() {
+            return usize::MAX;
+        }
         self.words.len()
     }
 
@@ -37,6 +43,9 @@ impl Wordset {
     /// `randomWord`. `None` stands for upstream's `undefined` (empty wordset,
     /// or a zipf index past the end).
     pub fn random_word(&self, mode: FunboxWordsFrequency, rng: &mut dyn Random) -> Option<String> {
+        if let Some(p) = &self.pseudolang {
+            return p.random_word(rng);
+        }
         match mode {
             FunboxWordsFrequency::Zipf => {
                 let i = zipfy_random_array_index(rng, self.words.len());

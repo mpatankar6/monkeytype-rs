@@ -152,9 +152,71 @@ pub fn to_fixed(x: f64, digits: usize) -> String {
     s
 }
 
+/// `parseFloat`: the longest leading decimal literal (after whitespace),
+/// `Infinity`, or NaN.
+pub fn parse_float(s: &str) -> f64 {
+    let t = s.trim_start_matches(is_js_whitespace);
+    let b = t.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    if t[i..].starts_with("Infinity") {
+        return if b.first() == Some(&b'-') { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    let int_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut digits = i - int_start;
+    if i < b.len() && b[i] == b'.' {
+        let frac_start = i + 1;
+        let mut j = frac_start;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        digits += j - frac_start;
+        if digits > 0 {
+            i = j;
+        }
+    }
+    if digits == 0 {
+        return f64::NAN;
+    }
+    // an exponent only counts with digits after it
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        let exp_start = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > exp_start {
+            i = j;
+        }
+    }
+    t[..i].parse().unwrap_or(f64::NAN)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_float_matches_js() {
+        assert_eq!(parse_float("1.5"), 1.5);
+        assert_eq!(parse_float("  -2.25px"), -2.25);
+        assert_eq!(parse_float(".5"), 0.5);
+        assert_eq!(parse_float("5."), 5.0);
+        assert_eq!(parse_float("1e3x"), 1000.0);
+        assert_eq!(parse_float("1e"), 1.0);
+        assert_eq!(parse_float("+Infinity"), f64::INFINITY);
+        assert!(parse_float("abc").is_nan());
+        assert!(parse_float(".").is_nan());
+        assert!(parse_float("").is_nan());
+    }
 
     #[test]
     fn to_fixed_matches_js() {

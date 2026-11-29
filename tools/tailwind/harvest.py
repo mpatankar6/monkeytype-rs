@@ -30,6 +30,16 @@ SOURCES = [
     "crates/web/src/about.rs",
     "crates/web/src/alerts.rs",
     "crates/web/src/badges.rs",
+    "crates/web/src/banners.rs",
+    "crates/web/src/xp_bar.rs",
+    "crates/web/src/app.rs",
+    "crates/web/src/controller.rs",
+    "crates/web/src/the_rest.rs",
+    "crates/web/src/monkey.rs",
+    "crates/web/src/quotes_ui.rs",
+    "crates/web/src/overlays.rs",
+    "crates/web/src/last_result.rs",
+    "crates/web/src/loading_page.rs",
 ]
 
 

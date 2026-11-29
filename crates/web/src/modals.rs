@@ -282,6 +282,7 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
     let debounced = RwSignal::new(String::new());
     let page = RwSignal::new(1usize);
     let length_filter = RwSignal::new(Vec::<String>::new());
+    let favorites_only = RwSignal::new(false);
     let custom = RwSignal::new(None::<(u32, u32)>);
     let results = RwSignal::new((Vec::<usize>::new(), Vec::<String>::new()));
     let input_ref: NodeRef<leptos::html::Input> = NodeRef::new();
@@ -295,6 +296,7 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
         debounced.set(String::new());
         page.set(1);
         length_filter.set(Vec::new());
+        favorites_only.set(false);
         custom.set(None);
         let _ = set_timeout(move || if let Some(i) = input_ref.get_untracked() { let _ = i.focus(); }, std::time::Duration::ZERO);
         wasm_bindgen_futures::spawn_local(async move {
@@ -355,9 +357,12 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
         let (indexes, _) = results.get();
         let lengths = length_filter.get();
         let custom = custom.get();
+        let favorites_only = favorites_only.get();
+        let lang = language.get();
         quotes.with(|q| {
             indexes
                 .into_iter()
+                .filter(|&i| !favorites_only || crate::quotes_ui::is_favorite(&crate::quotes_ui::quote_of(&lang, &q[i])))
                 .filter(|&i| {
                     if lengths.is_empty() {
                         return true;
@@ -391,7 +396,17 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
     animated_modal(open, ModalId::QuoteSearch, "QuoteSearchModal", "", "quoteSearchModal", move || {
         let length_options = length_options.clone();
         view! {
-            <div class="qsHeader"><div class="modalTitle">"Quote search"</div></div>
+            <div class="qsHeader">
+                <div class="modalTitle">"Quote search"</div>
+                <div class="grid gap-2">
+                    <Show when=crate::account::is_authenticated>
+                        {crate::tags::button(Some("Submit a quote".into()), Some("fa-plus"), Signal::stored(false), "", move || crate::quotes_ui::open_submit(open))}
+                    </Show>
+                    <Show when=crate::quotes_ui::is_quote_mod>
+                        {crate::tags::button(Some("Approve quotes".into()), Some("fa-check"), Signal::stored(false), "", move || crate::quotes_ui::open_approve(open))}
+                    </Show>
+                </div>
+            </div>
             <div class="qsFilters">
                 <input class="input qsSearch" type="text" placeholder="filter by text, source or id" autocomplete="off" dir="auto" maxlength="200"
                     node_ref=input_ref prop:value=move || search_text.get() on:input=move |e| search_text.set(event_target_value(&e))/>
@@ -399,6 +414,9 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
                     {slim_select_with(length_options, true, 0, Some("filter by length"), false,
                         move || length_filter.get(), move |v| length_filter.set(v))}
                 </div>
+                <Show when=crate::account::is_authenticated>
+                    {crate::tags::button(None, Some("fa-heart fa-fw"), Signal::derive(move || favorites_only.get()), "", move || favorites_only.update(|f| *f = !*f))}
+                </Show>
             </div>
             <div class="qsList" dir=move || rtl.get().then_some("rtl")>
                 {move || {
@@ -411,6 +429,10 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
                             .map(|i| {
                                 let quote = q[i].clone();
                                 let id = quote.id;
+                                let full = crate::quotes_ui::quote_of(&language.get_untracked(), &quote);
+                                let is_fav = RwSignal::new(crate::account::is_authenticated() && crate::quotes_ui::is_favorite(&full));
+                                let (f1, f2) = (full.clone(), full);
+                                let balloon_pos = if rtl.get_untracked() { "right" } else { "left" };
                                 let hl = |s: &str| engine::search::highlight_matches(&engine::search::escape_html(s), &terms);
                                 view! {
                                     <div class="qsItem" on:click=move |_| { open.set(None); controller::apply_quote(id); }>
@@ -418,7 +440,32 @@ fn quote_search(open: RwSignal<Option<ModalId>>, ui: Ui) -> impl IntoView {
                                         <div class="qsMeta">
                                             <div class="qsField"><div class="qsLabel">"id"</div><span inner_html=hl(&quote.id.to_string())></span></div>
                                             <div class="qsField"><div class="qsLabel">"length"</div>{length_desc(quote.length)}</div>
-                                            <div class="qsSource"><div class="qsField grow"><div class="qsLabel">"source"</div><span inner_html=hl(&quote.source)></span></div></div>
+                                            <div class="qsSource">
+                                                <div class="qsField grow"><div class="qsLabel">"source"</div><span inner_html=hl(&quote.source)></span></div>
+                                                {crate::account::is_authenticated().then(|| view! {
+                                                    <div class="flex shrink">
+                                                        <button type="button" class=crate::account_page::button_class(crate::account_page::Variant::Text, false, false, "")
+                                                            aria-label="Report quote" data-balloon-pos=balloon_pos
+                                                            on:click=move |e: ev::MouseEvent| { e.stop_propagation(); open.set(None); crate::quotes_ui::show_report(f1.clone()); }>
+                                                            <i class="fas fa-flag"></i>
+                                                        </button>
+                                                        <button type="button" class=crate::account_page::button_class(crate::account_page::Variant::Text, false, false, "")
+                                                            aria-label="Favorite quote" data-balloon-pos=balloon_pos
+                                                            on:click=move |e: ev::MouseEvent| {
+                                                                e.stop_propagation();
+                                                                let q = f2.clone();
+                                                                is_fav.update(|f| *f = !*f);
+                                                                leptos::task::spawn_local(async move {
+                                                                    if !crate::quotes_ui::toggle_favorite(q).await {
+                                                                        is_fav.update(|f| *f = !*f);
+                                                                    }
+                                                                });
+                                                            }>
+                                                            <i class=move || format!("{} fa-heart", if is_fav.get() { "fas" } else { "far" })></i>
+                                                        </button>
+                                                    </div>
+                                                })}
+                                            </div>
                                         </div>
                                     </div>
                                 }
@@ -473,7 +520,6 @@ fn contact(open: RwSignal<Option<ModalId>>) -> impl IntoView {
 
 /// `SupportModal.tsx`.
 fn support(open: RwSignal<Option<ModalId>>) -> impl IntoView {
-    let opener = StoredValue::new(use_context::<crate::app::CommandLineOpener>());
     let link = |text: &'static str, icon: &'static str, href: &'static str| view! {
         <a class="button supportButton" href=href target="_blank" rel="noreferrer noopener">
             <i class=format!("{icon} fa-fw") style="font-size: 2em"></i>{text}
@@ -483,15 +529,8 @@ fn support(open: RwSignal<Option<ModalId>>) -> impl IntoView {
         view! {
             <div>"Thank you so much for thinking about supporting this project. It would not be possible without you and your continued support. "<i class="fa-heart fas"></i></div>
             <div class="supportButtons">
-                <button type="button" class="button supportButton" on:click=move |_| {
-                    open.set(None);
-                    if let Some(o) = opener.get_value() { (o.0)("ads") }
-                }>
-                    <i class="fa-ad fas fa-fw" style="font-size: 2em"></i>"Enable Ads"
-                </button>
                 {link("Donate", "fa-donate fas", "https://ko-fi.com/monkeytype")}
                 {link("Join Patreon", "fa-patreon fab", "https://www.patreon.com/monkeytype")}
-                {link("Buy Merch", "fa-tshirt fas", "https://monkeytype.store")}
             </div>
         }
         .into_any()

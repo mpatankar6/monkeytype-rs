@@ -22,6 +22,6 @@ pub mod types;
 pub mod validation;
 
 pub use active::{ActiveFunboxes, SharedRandom};
-pub use list::{get_funbox, get_funbox_names, get_funboxes, get_list as get_all_funboxes};
+pub use list::{can_get_pb, get_funbox, get_funbox_names, get_funboxes, get_list as get_all_funboxes};
 pub use types::{ConfigValue, FunboxMetadata, FunboxProperty};
 pub use validation::{check_compatibility, check_forced_config};

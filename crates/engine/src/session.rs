@@ -180,6 +180,15 @@ pub enum Effect {
     TimeWarning,
     /// `setSlowTimer()` / low fps mode
     SlowTimer,
+    /// A layoutfluid change: its timer's text or visibility, or a layout switch
+    /// (already applied to the session's config).
+    Layoutfluid(crate::funbox::effects::LayoutfluidEffect),
+    /// `memory.start()`: the countdown stops and the words hide.
+    MemoryStart,
+    /// `memory.restart()`: seconds to memorise the words.
+    MemoryRestart(i64),
+    /// Funbox activation changed the config (forced values, `applyConfig`).
+    FunboxConfigApplied,
     /// `showNoticeNotification(message)`
     Notice(String),
     /// `showErrorNotification(message)`
@@ -333,6 +342,8 @@ pub struct TestSession {
     pub test_init_failed: bool,
     pub fail_reason: String,
     pub is_authenticated: bool,
+    /// The signed-in user's `favoriteQuotes` (language → quote ids).
+    pub favorite_quotes: Vec<(String, Vec<String>)>,
     pub lb_opt_out: Option<bool>,
     /// Name of a long custom text in use (`getCustomTextIndicator()?.isLong`).
     pub custom_text_is_long: bool,
@@ -394,6 +405,7 @@ impl TestSession {
             test_init_failed: false,
             fail_reason: String::new(),
             is_authenticated: false,
+            favorite_quotes: Vec::new(),
             lb_opt_out: None,
             custom_text_is_long: false,
             practise_words_active: false,
@@ -501,7 +513,7 @@ impl TestSession {
             is_repeated: self.is_repeated,
             selected_quote_id: self.selected_quote_id,
             practise_words_active: self.practise_words_active,
-            favorite_quotes: None,
+            favorite_quotes: self.is_authenticated.then(|| self.favorite_quotes.clone()),
         }
     }
 
@@ -1106,6 +1118,17 @@ impl TestSession {
     fn go_to_next_word(&mut self, correct_insert: bool, now: f64, el: &mut dyn InputElement) -> (bool, Option<f64>) {
         self.emit(Effect::BeforeWordChange(WordChangeDirection::Forward));
 
+        // handleSpace of the active funboxes (layoutfluid)
+        if self.config.funbox.iter().any(|f| f == "layoutfluid") {
+            let effects = crate::funbox::effects::layoutfluid_handle_space(
+                self.config.mode == Mode::Time,
+                &self.config.custom_layoutfluid,
+                self.words.len(),
+                self.active_word_index,
+            );
+            self.apply_layoutfluid(effects);
+        }
+
         let mut last_burst = None;
         if self.config.min_burst != MinBurst::Off || self.config.live_burst_style != crate::config::LiveStyle::Off {
             last_burst = Some(get_word_burst(&self.build_event_log(), self.active_word_index, now));
@@ -1336,6 +1359,9 @@ impl TestSession {
             TestEventData::Timer(TimerEventData::Boundary { event: TimerBoundary::Start, timer: 0.0, date: self.date_now(now) }),
         );
         self.emit(Effect::TestStarted);
+        if self.config.funbox.iter().any(|f| f == "memory") {
+            self.emit(Effect::MemoryStart);
+        }
         true
     }
 
@@ -1602,6 +1628,31 @@ impl TestSession {
         }
     }
 
+    /// `layoutfluid(testTime)`.
+    fn layoutfluid_tick(&mut self, test_time: u32) {
+        if !self.config.funbox.iter().any(|f| f == "layoutfluid") {
+            return;
+        }
+        let effects = crate::funbox::effects::layoutfluid_timer(
+            self.config.mode == Mode::Time,
+            test_time,
+            self.config.time,
+            &self.config.custom_layoutfluid,
+            &self.config.layout,
+        );
+        self.apply_layoutfluid(effects);
+    }
+
+    fn apply_layoutfluid(&mut self, effects: Vec<crate::funbox::effects::LayoutfluidEffect>) {
+        for e in effects {
+            if let crate::funbox::effects::LayoutfluidEffect::SetLayout(l) = &e {
+                self.config.set_json("layout", serde_json::Value::String(l.clone()));
+                self.config.set_json("keymapLayout", serde_json::Value::String(l.clone()));
+            }
+            self.emit(Effect::Layoutfluid(e));
+        }
+    }
+
     fn check_if_time_is_up(&mut self, test_time: u32, now: f64) {
         if let Some(max) = self.max_time() {
             if max != 0 && test_time >= max {
@@ -1619,6 +1670,7 @@ impl TestSession {
             if self.config.play_time_warning != crate::config::PlayTimeWarning::Off {
                 self.play_time_warning(test_time);
             }
+            self.layoutfluid_tick(test_time);
             self.check_if_time_is_up(test_time, now);
             return;
         }
@@ -1637,6 +1689,7 @@ impl TestSession {
         if self.config.play_time_warning != crate::config::PlayTimeWarning::Off {
             self.play_time_warning(test_time);
         }
+        self.layoutfluid_tick(test_time);
         let failed = self.check_if_failed(wpm, acc, now);
         if !failed {
             self.check_if_time_is_up(test_time, now);
@@ -1836,6 +1889,22 @@ impl TestSession {
             }
         };
 
+        // the config half of Funbox.activate()
+        if !self.config.funbox.is_empty() {
+            let before = self.config.clone();
+            if let Err(failure) = crate::funbox::effects::activate_config(&mut self.config, language.joining_script) {
+                match failure {
+                    crate::funbox::effects::ActivateFailure::Notice(m) => self.notice(m),
+                    crate::funbox::effects::ActivateFailure::Error(m) => self.emit(Effect::Error(m)),
+                }
+                self.config.funbox.clear();
+                self.funbox = Box::new(NoFunbox);
+            }
+            if self.config != before {
+                self.emit(Effect::FunboxConfigApplied);
+            }
+        }
+
         self.language_rtl = language.right_to_left;
         self.direction_reversed = false;
 
@@ -1882,6 +1951,11 @@ impl TestSession {
             || self.config.mode == Mode::Zen;
 
         self.test_restarting = false;
+        // restart() of the active funboxes (memory)
+        if self.config.funbox.iter().any(|f| f == "memory") {
+            let d = crate::funbox::effects::memory_timer_duration(self.words.len()) as i64;
+            self.emit(Effect::MemoryRestart(d));
+        }
         Ok(())
     }
 

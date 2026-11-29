@@ -357,6 +357,12 @@ pub fn get_funbox(name: &str) -> Result<&'static FunboxMetadata, String> {
     get_object(name).ok_or_else(|| format!("Invalid funbox name: {name}"))
 }
 
+/// `funboxes.every((f) => f.canGetPb)` over the active funboxes; an unknown
+/// name rules PBs out.
+pub fn can_get_pb<S: AsRef<str>>(names: &[S]) -> bool {
+    get_funboxes(names).is_ok_and(|fs| fs.iter().all(|f| f.can_get_pb))
+}
+
 /// `getFunbox(names)`; upstream throws if any name is unknown.
 pub fn get_funboxes<S: AsRef<str>>(names: &[S]) -> Result<Vec<&'static FunboxMetadata>, String> {
     let out: Vec<_> = names.iter().map(|n| get_object(n.as_ref())).collect();

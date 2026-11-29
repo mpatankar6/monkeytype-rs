@@ -275,20 +275,64 @@ impl LocalResult {
     }
 }
 
-/// Loads the results collection once per sign in (`GET /results`).
+/// Loads the results collection once per sign in (`GET /results`), when
+/// it's dropped while the page is open (the loading step loads it first).
 fn ensure_results(account: Account, ui: Ui) {
     if account.results.with_untracked(Option::is_some) || !crate::account::is_authenticated() {
         return;
     }
     account.results.set(Some(Vec::new()));
     leptos::task::spawn_local(async move {
-        let (status, body) = crate::account::call("GET", "/results", None).await;
-        if status != 200 {
-            ui.notify_error(format!("Failed to load results: {}", body["message"].as_str().unwrap_or("Unknown error")));
-            return;
+        if let Err(e) = fetch_results(account).await {
+            ui.notify_error(format!("Failed to load results: {e}"));
         }
-        account.results.set(Some(body["data"].as_array().cloned().unwrap_or_default()));
     });
+}
+
+/// Download the results (once per sign in) for the parts outside the account
+/// page that read them: the average notice and the pace caret.
+pub fn ensure_results_loaded() {
+    if let (Some(account), Some(ui)) = (crate::account::get(), crate::controller::ui()) {
+        ensure_results(account, ui);
+    }
+}
+
+/// `buildSettingsResultsQuery` for the current settings: `f` gets the loaded
+/// results and the filter. `None` until the results are downloaded.
+pub fn with_settings_results<R>(cfg: &engine::config::Config, mode2: &str, f: impl FnOnce(&[Value], &engine::results_query::SettingsFilter) -> R) -> Option<R> {
+    let account = crate::account::get()?;
+    let mode = serde_json::to_value(cfg.mode).ok()?.as_str()?.to_string();
+    let language = if cfg.mode == engine::config::Mode::Quote { engine::text::remove_language_size(&cfg.language) } else { cfg.language.clone() };
+    let tag_ids = crate::tags::active_tag_ids();
+    let filter = engine::results_query::SettingsFilter {
+        mode: &mode,
+        mode2,
+        punctuation: cfg.punctuation,
+        numbers: cfg.numbers,
+        language: &language,
+        difficulty: cfg.difficulty.as_str(),
+        lazy_mode: cfg.lazy_mode,
+        tag_ids: &tag_ids,
+    };
+    account.results.with(|r| r.as_ref().filter(|r| !r.is_empty()).map(|r| f(r, &filter)))
+}
+
+async fn fetch_results(account: Account) -> Result<(), String> {
+    let (status, body) = crate::account::call("GET", "/results", None).await;
+    if status != 200 {
+        return Err(body["message"].as_str().unwrap_or("Unknown error").to_string());
+    }
+    account.results.set(Some(body["data"].as_array().cloned().unwrap_or_default()));
+    Ok(())
+}
+
+/// The account route's loading step: the results, once the user data is in.
+pub async fn load_results() -> Result<(), String> {
+    let Some(account) = crate::account::get() else { return Ok(()) };
+    if account.user.with_untracked(Option::is_none) {
+        return Err("Looks like your account data didn't download correctly. Please refresh the page.<br>If this error persists, please contact support.".into());
+    }
+    fetch_results(account).await
 }
 
 // ---------------------------------------------------------------------------
@@ -2049,6 +2093,7 @@ fn MiniResultChartModal(modals: AccountModals) -> impl IntoView {
                 let wpm: Vec<f64> = nums("wpm").into_iter().map(|w| w * factor).collect();
                 Ok(crate::view_model::ChartVm {
                     labels: (1..=wpm.len()).map(|i| i.to_string()).collect(),
+                    raw: Vec::new(),
                     burst: nums("burst").into_iter().map(|w| w * factor).collect(),
                     err: nums("err").into_iter().map(|e| e as u32).collect(),
                     wpm,

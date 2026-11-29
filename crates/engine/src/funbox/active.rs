@@ -188,7 +188,8 @@ impl ActiveFunboxes {
         match fb.name {
             "pseudolang" => {
                 let generator = PseudolangWordGenerator::new(words.to_vec());
-                let ws = Wordset::new(generator.words.clone());
+                let mut ws = Wordset::new(generator.words.clone());
+                ws.pseudolang = Some(Box::new(generator.clone()));
                 self.current_pseudolang = Some(generator);
                 Some(ws)
             }

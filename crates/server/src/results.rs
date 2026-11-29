@@ -31,7 +31,7 @@ fn key_stats(xs: Option<&Vec<f64>>) -> Option<(f64, f64)> {
 
 /// `canFunboxGetPb`.
 fn can_funbox_get_pb(funbox: &[String]) -> bool {
-    funbox.is_empty() || engine::funbox::get_funboxes(funbox).is_ok_and(|fs| fs.iter().all(|f| f.can_get_pb))
+    engine::funbox::can_get_pb(funbox)
 }
 
 /// The result fields the personal best checks read.

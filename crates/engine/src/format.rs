@@ -102,6 +102,19 @@ pub fn js_number_to_string(v: f64) -> String {
     format!("{v}")
 }
 
+/// `format().rank`: an ordinal ("1st", "12th", "22nd"), or `fallback`.
+pub fn rank(position: Option<i64>, fallback: &str) -> String {
+    let Some(n) = position else { return fallback.to_string() };
+    let suffix = match (n % 10, n % 100) {
+        (1, 11) | (2, 12) | (3, 13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +134,15 @@ mod tests {
         assert_eq!(f(TypingSpeedUnit::Wpm, true).typing_speed(Some(84.456), None), "84.46");
         assert_eq!(w.accuracy(Some(-0.2), None), "-1%");
         assert_eq!(w.typing_speed(Some(-0.2), None), "0");
+    }
+
+    #[test]
+    fn ranks_are_ordinals() {
+        let cases = [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"), (13, "13th"), (21, "21st"), (22, "22nd"), (111, "111th"), (101, "101st")];
+        for (n, s) in cases {
+            assert_eq!(rank(Some(n), "-"), s);
+        }
+        assert_eq!(rank(None, "-"), "-");
+        assert_eq!(rank(None, ""), "");
     }
 }

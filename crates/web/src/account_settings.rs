@@ -920,7 +920,7 @@ fn show_revoke_all_tokens_modal() {
 }
 
 /// `showUpdateNameModal`.
-fn show_update_name_modal() {
+pub(crate) fn show_update_name_modal() {
     let Some(user) = user() else { return };
     crate::simple_modal::show(SimpleModalConfig {
         title: "Update name".into(),

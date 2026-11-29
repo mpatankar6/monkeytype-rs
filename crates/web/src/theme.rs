@@ -199,6 +199,53 @@ fn write_css(theme: &Theme) {
 }
 
 /// Sets up the controller's effects; call once at startup.
+/// `FavIcon.tsx`'s svg: the logo in the theme's main color on its bg
+/// (light on dark when the two are the same).
+fn favicon_svg(main: &str, bg: &str) -> String {
+    let (main, bg) = if main == bg { ("#eee", "#111") } else { (main, bg) };
+    format!(
+        r##"
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <style>
+        #bg{{fill:{bg};}}
+        path{{fill:{main};}}
+      </style>
+      <g>
+        <path id="bg" d="M0 16Q0 0 16 0h32q16 0 16 16v32q0 16-16 16H16Q0 64 0 48"/>
+        <path d="M9.09 24.1v21.2h5.12V33.1q.256-4.61 4.48-4.61 3.46.384 3.46 3.84v12.9h5.12v-11.5q-.128-5.25 4.48-5.25 3.46.384 3.46 3.84v12.9h5.12v-12.2q0-9.47-7.04-9.47-4.22 0-7.04 3.46-2.18-3.46-6.02-3.46-3.46 0-6.02 2.43v-2.05M47 18.9v5.12h-4.61v5.12H47v16.1h5.12v-16.1h4.61v-5.12h-4.61V18.9"/>
+      </g>
+    </svg>
+    "##
+    )
+}
+
+/// The `<head>` element with `id`, created by `make` when missing.
+fn head_element(id: &str, tag: &str) -> Option<web_sys::Element> {
+    let doc = web_sys::window()?.document()?;
+    if let Some(el) = doc.get_element_by_id(id) {
+        return Some(el);
+    }
+    let el = doc.create_element(tag).ok()?;
+    el.set_id(id);
+    doc.head()?.append_child(&el).ok()?;
+    Some(el)
+}
+
+/// `#metaThemeColor` and `#favicon` for the theme.
+fn write_head(main: &str, bg: &str) {
+    if let Some(meta) = head_element("metaThemeColor", "meta") {
+        let _ = meta.set_attribute("name", "theme-color");
+        let _ = meta.set_attribute("content", bg);
+    }
+    let Some(window) = web_sys::window() else { return };
+    let Ok(b64) = window.btoa(&favicon_svg(main, bg)) else { return };
+    if let Some(link) = head_element("favicon", "link") {
+        let _ = link.set_attribute("rel", "shortcut icon");
+        let _ = link.set_attribute("type", "image/svg+xml");
+        let _ = link.set_attribute("href", &format!("data:image/svg+xml;base64,{b64}"));
+    }
+}
+
 pub fn init(ui: Ui) {
     let initial = configured(&ui.config.get_untracked(), prefers_dark());
     let s = State {
@@ -211,6 +258,8 @@ pub fn init(ui: Ui) {
 
     // the colors on the page follow getTheme()
     Effect::new(move |_| s.theme.with(write_css));
+    // Theme.tsx: <meta name="theme-color"> and FavIcon.tsx
+    Effect::new(move |_| s.theme.with(|t| write_head(&t.colors[1], &t.colors[0])));
 
     if let Some(mq) = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten()) {
         let mq2 = mq.clone();
@@ -323,6 +372,11 @@ fn change_theme_list(config: &Config) {
 }
 
 /// `randomizeTheme()`: the next theme from the shuffled list.
+/// `getRandomTheme()?.name`.
+pub fn current_random_theme() -> Option<String> {
+    state()?.random.with_untracked(|r| r.as_ref().map(|(n, _)| n.clone()))
+}
+
 pub fn randomize() {
     let Some(s) = state() else { return };
     let config = s.ui.config.get_untracked();
@@ -444,7 +498,7 @@ pub fn custom_themes() -> Vec<CustomTheme> {
     crate::account::get().and_then(|a| a.user.with(|u| u.as_ref().map(parse_themes))).unwrap_or_default()
 }
 
-fn custom_themes_untracked() -> Vec<CustomTheme> {
+pub(crate) fn custom_themes_untracked() -> Vec<CustomTheme> {
     crate::account::get().and_then(|a| a.user.with_untracked(|u| u.as_ref().map(parse_themes))).unwrap_or_default()
 }
 
@@ -507,6 +561,16 @@ pub async fn delete_custom_theme(id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favicon_uses_the_theme_colors() {
+        let svg = favicon_svg("#e2b714", "#323437");
+        assert!(svg.contains("#bg{fill:#323437;}"));
+        assert!(svg.contains("path{fill:#e2b714;}"));
+        // the same color twice would hide the logo
+        let svg = favicon_svg("#000", "#000");
+        assert!(svg.contains("#bg{fill:#111;}") && svg.contains("path{fill:#eee;}"));
+    }
 
     #[test]
     fn lightness_like_hex_to_hsl() {

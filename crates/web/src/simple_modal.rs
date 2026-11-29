@@ -13,6 +13,9 @@ pub enum InputKind {
     Password,
     /// `Checkbox.tsx` with the input's `label`; its value is "true" or "false".
     Checkbox,
+    /// `TextareaField.tsx`. A modal with one is `max-w-2xl` (the only
+    /// upstream caller, the custom theme url, sets that `class`).
+    Textarea,
 }
 
 #[derive(Clone)]
@@ -46,6 +49,7 @@ pub struct SimpleModalConfig {
     pub title: String,
     pub text: Option<String>,
     pub inputs: Vec<SimpleInput>,
+    /// Empty: no submit button (`buttonText` undefined).
     pub button_text: String,
     /// A line above the input computed from its value (`text-xs`).
     pub live: Option<LiveText>,
@@ -160,7 +164,8 @@ pub fn SimpleModal() -> impl IntoView {
                 on:mousedown=move |e: ev::MouseEvent| if e.target() == e.current_target() { close() }
                 on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); close() }
             >
-                <div class="modal simpleModal" tabindex="-1" node_ref=modal_ref>
+                <div class="modal simpleModal" tabindex="-1" node_ref=modal_ref
+                    class:wide=move || state.0.with(|c| c.as_ref().is_some_and(|c| c.inputs.iter().any(|i| i.kind == InputKind::Textarea)))>
                     {move || state.0.get().map(|cfg| {
                         let title = cfg.title.clone();
                         view! {
@@ -186,6 +191,15 @@ pub fn SimpleModal() -> impl IntoView {
                                                     run_check();
                                                 }).into_any();
                                             }
+                                            if i.kind == InputKind::Textarea {
+                                                return view! {
+                                                    <div class="grid w-full">
+                                                        <textarea placeholder=i.placeholder.clone() autocomplete="off" dir="auto"
+                                                            prop:value=value
+                                                            on:input=move |e| set(event_target_value(&e))></textarea>
+                                                    </div>
+                                                }.into_any();
+                                            }
                                             let kind = match i.kind { InputKind::Number => "number", InputKind::Password => "password", _ => "text" };
                                             let field = view! {
                                                 <input class="input" type=kind
@@ -208,7 +222,7 @@ pub fn SimpleModal() -> impl IntoView {
                                     let count = cfg.inputs.len();
                                     // the values are reset to this modal's inputs after it renders
                                     let disabled = move || valid.as_ref().is_some_and(|f| !values.with(|v| v.len() == count && f(v))) || check_blocks();
-                                    view! { <button type="submit" class="button fullWidth" disabled=disabled>{cfg.button_text.clone()}</button> }
+                                    (!cfg.button_text.is_empty()).then(|| view! { <button type="submit" class="button fullWidth" disabled=disabled>{cfg.button_text.clone()}</button> })
                                 }
                             </form>
                         }

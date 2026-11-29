@@ -164,6 +164,11 @@ pub fn get_active_tags() -> Vec<Tag> {
     get_tags().into_iter().filter(|t| active.contains(&t.id)).collect()
 }
 
+/// The active tags' ids (reactive).
+pub fn active_tag_ids() -> Vec<String> {
+    get_active_tags().into_iter().map(|t| t.id).collect()
+}
+
 fn active_tag_ids_untracked() -> Vec<String> {
     let Some(s) = state() else { return vec![] };
     let active = s.active.get_untracked();
@@ -387,10 +392,6 @@ fn matches_pb(pb: &Value, k: &PbKey) -> bool {
         && flag("lazyMode") == k.lazy_mode
 }
 
-pub fn matches_pb_pub(pb: &Value, k: &PbKey) -> bool {
-    matches_pb(pb, k)
-}
-
 /// `getLocalTagPB`.
 pub fn local_tag_pb(tag: &Tag, k: &PbKey) -> f64 {
     tag.personal_bests[k.mode][k.mode2]
@@ -560,8 +561,8 @@ pub fn apply_preset(id: &str) {
     notify(|ui| ui.notify_success("Preset applied".into()));
 }
 
-/// The config groups (`ConfigGroupNameSchema`).
-const GROUPS: [&str; 10] = ["test", "behavior", "input", "sound", "caret", "appearance", "theme", "hideElements", "hidden", "ads"];
+/// The config groups (`ConfigGroupNameSchema`), without "ads": ads are left out of this remake.
+const GROUPS: [&str; 9] = ["test", "behavior", "input", "sound", "caret", "appearance", "theme", "hideElements", "hidden"];
 
 /// `camelCaseToWords`.
 fn camel_to_words(s: &str) -> String {
@@ -859,7 +860,7 @@ fn edit_result_tags_modal(s: TagState, result_id: String, current: Vec<String>, 
 }
 
 /// `FullOrPartial.tsx`.
-fn full_or_partial(partial: RwSignal<bool>, groups: [RwSignal<bool>; 10]) -> impl IntoView {
+fn full_or_partial(partial: RwSignal<bool>, groups: [RwSignal<bool>; 9]) -> impl IntoView {
     view! {
         <div class="grid gap-2 text-xs">
             <div class="text-sub">"preset type"</div>
@@ -882,7 +883,7 @@ fn preset_modal(s: TagState, edit: Option<(String, String)>) -> AnyView {
     let name = Field::new(true);
     let partial = RwSignal::new(false);
     let update_config = RwSignal::new(false);
-    let groups: [RwSignal<bool>; 10] = std::array::from_fn(|_| RwSignal::new(true));
+    let groups: [RwSignal<bool>; 9] = std::array::from_fn(|_| RwSignal::new(true));
     if let Some((id, n)) = &edit {
         name.value.set(n.clone());
         if let Some(p) = s.presets.with_untracked(|p| p.iter().find(|p| p["_id"] == id.as_str()).cloned())
